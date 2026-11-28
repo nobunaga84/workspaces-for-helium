@@ -1,5 +1,5 @@
 param([ValidateSet("Default", "Dcheck")][Alias("Build")][string]$OutDir = "Default", [string]$Tag = "c16", [double]$IdleMinutes = 15,
-      [string[]]$Rows = @())
+      [string[]]$Rows = @(), [string]$Bin = "")
 # C16 + C25 + C27 + C9 + C11 (patch 87 "87-small-five", <local-path>\Helium-workspace\c16-progress.md), hands-free. On a throwaway
 # copy of the smoke profile (Home, Work, Canary, Private, Unpin; every workspace's pinned rows Example A, Smoke
 # folder (open: Wikipedia, a github page), Closed folder (Hidden), Example D -- ids a, f, b, c, g, h, d + the
@@ -23,8 +23,8 @@ param([ValidateSet("Default", "Dcheck")][Alias("Build")][string]$OutDir = "Defau
 #   F1  c16fav made a favorite by its menu's "Add to Favorites", then its menu's Close: it SLEEPS (R9: Helium 0.22
 #       hibernates a pin on a user's close, hibernate-on-close.patch), drawn "E18 c16fav - Pinned - Inactive tab ...";
 #       no "archived" / "not archived" line within 3 s, no archive entry, the window still on Work. C27's "archive a
-#       closed favorite" branch (patch 87) is no longer reached: kept for now, removed at the next rebase (the owner,
-#       2026-11-25)
+#       closed favorite" branch (patch 87) is not reached with Helium's toggle ON (the default); K1/K2 reach it with
+#       the toggle OFF (the owner, 2026-11-27: "Keep C27")
 #   F2  the sleeping c16fav's menu > "Remove from Favorites": drawn as a Today tab; its Close: "archived a manual close
 #       in '<Work>'" (no " (favorite)"), the entry in Work, reason manual, no favorite mark; the bar's Archive: its row
 #       ("E18 c16fav", by title or address) pressed: "archive: restored an entry into '<Work>'" (no " a favorite"),
@@ -50,32 +50,51 @@ param([ValidateSet("Default", "Dcheck")][Alias("Build")][string]$OutDir = "Defau
 # Launch 3 (--restore-last-session again; review R1: a restored window must write its folders back at once, since the
 # session's startup rebuild runs before any window exists -- without that, launch 2's quit forgot them):
 #   W3  as W2: both windows back, "window folders: restored N" at least twice, one window both collapsed, one both open
+# Launch 4 (R10, Helium 0.22.5's "Keep pinned tabs across windows and sessions" OFF: helium.browser.persistent_pins
+# false written into the copy's Preferences while the browser is down; OFF = each window keeps its own Favorites and a
+# closed one really closes, so C27 runs again -- the owner, 2026-11-27: "Keep C27"):
+#   K1  in Work, Today tab c16k made a favorite by its menu's "Add to Favorites", then its menu's Close: "archived a
+#       manual close in '<Work>' (favorite)"; the archive file's entry: "favorite": true, workspace Work, reason manual;
+#       no sleeping "E18 c16k - Pinned" left (with the toggle ON it would sleep, F1)
+#   K2  the bar's Archive: the row NAMED "Favorite: E18 c16k" (the star is only drawn) pressed: "archive: restored an
+#       entry into '<Work>' a favorite"; "E18 c16k - Pinned" drawn again, no switch, the entry gone from the file
+# Launch 5 (R10, Helium 0.22.5's drag-to-pin, the toggle back ON): in Work, c16q made a Favorite by its menu so the
+# Favorites box is drawn, then Today tabs c16p and c16r; a "layout" line says where Favorites, pinned rows and Today
+# tabs are drawn. Real mouse drags (E18Input::Drag):
+#   P1  Today tab c16p onto the Favorite c16q: "tag '<Work>' -> ''"; "E18 c16p - Pinned" drawn, no Today tab c16p;
+#       on Canary drawn too (a Favorite shows in every workspace)
+#   P2  that Favorite onto Today tab c16r: "tag '' -> '<Work>'"; a Today tab of Work again, no Favorite c16p
+#   P3  Today tab c16r onto the lower part of the top pinned row: "pins: pinned a tab as item"; no Favorite c16r and
+#       no Today tab c16r (the fork's target is asked first, patch 45); a pin + unpin on the way is told, not graded
 #   M1  0 crash markers in every log, case-sensitive (Check failed|FATAL|ReentrancyCheck|NOTREACHED|dangling|DanglingPtr:
 #       "dangling" never matches the histogram DanglingUserSubscription...)
-# -Rows E1,D1 runs only those rows (W3 brings W2, W2 brings W1; launch 2 runs for E3 or W2); the setup and M1 always run. Every line
+# -Bin <folder>: another build's chrome.exe folder (the red run on a build without the toggle and drag-to-pin).
+# -Rows E1,D1 runs only those rows (W3 brings W2, W2 brings W1, K2 brings K1, P2 brings P1; launch 2 runs for E3 or W2); the setup and M1 always run. Every line
 # goes to the screen and to <local-path>\Helium-workspace\<Tag>-check-<default|dcheck>[-rows].txt. A pass needs every verdict.
 . "$PSScriptRoot\e18-lib.ps1"
 # `pwsh -File ... -Rows E1,D1` passes ONE string "E1,D1": split it.
 $Rows    = @($Rows | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim().ToUpper() } | Where-Object { $_ })
 if ($Rows -contains "W3" -and $Rows -notcontains "W2") { $Rows += "W2" }
 if ($Rows -contains "W2" -and $Rows -notcontains "W1") { $Rows += "W1" }
+if ($Rows -contains "K2" -and $Rows -notcontains "K1") { $Rows += "K1" }
+if ($Rows -contains "P2" -and $Rows -notcontains "P1") { $Rows += "P1" }
 $ws      = "<local-path>\Helium-workspace"
 $here    = $PSScriptRoot
-$bin     = "$ws\helium-windows\build\src\out\$OutDir"
+$bin     = if ($Bin) { $Bin } else { "$ws\helium-windows\build\src\out\$OutDir" }
 $exe     = "$bin\chrome.exe"
 $py      = "C:\Python314\python.exe"
 $smoke   = "$ws\testprofile-e15b-smoke"
 $suffix  = if ($OutDir -eq "Dcheck") { "-dcheck" } else { "" }
 $prof    = "$ws\testprofile-$Tag$suffix"
 $dflt    = "$prof\Default"
-$logs    = @(1..3 | ForEach-Object { if ($OutDir -eq "Dcheck") { "$ws\$Tag-dcheck-exercise$_.log" } else { "$ws\$Tag-run$_.log" } })
+$logs    = @(1..5 | ForEach-Object { if ($OutDir -eq "Dcheck") { "$ws\$Tag-dcheck-exercise$_.log" } else { "$ws\$Tag-run$_.log" } })
 $txt     = "$ws\$Tag-check-$($OutDir.ToLower())$(if ($Rows.Count) { '-rows' }).txt"
 $pageDir = "$ws\$Tag-pages"
 $work    = "2ab592d4-a80b-4a1d-aeaa-6acd51c12134"
 $canary  = "1e3d7c57-09e3-4b83-b510-5b2ccaad0b56"
 $unpin   = "d7ba2239-6fc1-4d07-9750-7b250403ba4f"
 $slow    = if ($OutDir -eq "Dcheck") { 3 } else { 1 }
-$every   = @("E1", "E2", "E3", "E4", "D1", "F1", "F2", "B1", "B2", "G1", "W1", "W2", "W3")
+$every   = @("E1", "E2", "E3", "E4", "D1", "F1", "F2", "B1", "B2", "G1", "W1", "W2", "W3", "K1", "K2", "P1", "P2", "P3")
 $want    = if ($Rows.Count) { @($every | Where-Object { $Rows -contains $_ }) } else { $every }
 $total   = $want.Count + 2   # + the setup and M1
 $second  = ($want -contains "E3") -or ($want -contains "W2")
@@ -95,6 +114,14 @@ function Moved([string]$id, [string]$where, [string]$to) { "\[workspaces\] pins:
 $anyArch  = "\[workspaces\] (not )?archived"
 function Filed([string]$g) { "\[workspaces\] archived a manual close in '$g'$" }
 function Back([string]$g) { "\[workspaces\] archive: restored an entry into '$g'$" }
+# C27's own lines (K1, K2: the toggle OFF).
+function FavFiled([string]$g) { "\[workspaces\] archived a manual close in '$g' \(favorite\)" }
+function FavBack([string]$g) { "\[workspaces\] archive: restored an entry into '$g' a favorite" }
+# Launch 5 (drag-to-pin): a tab made a Favorite loses its workspace tag, one leaving the Favorites joins the workspace on
+# screen (WorkspaceService::OnTabPinnedStateChanged -> SetTag); a drop into the pinned section makes a pinned item.
+function TagOut([string]$g) { "\[workspaces\] tag '$g' -> '', relayout requested" }
+function TagIn([string]$g) { "\[workspaces\] tag '' -> '$g', relayout requested" }
+$pinItem  = "\[workspaces\] pins: pinned a tab as item '([^']+)'"
 $screen   = "archive screen: opened"
 $saved    = "\[workspaces\] bookmarks: saved '([^']*)' as (\d+) pinned \+ (\d+) Today"
 function Nothing([string]$g) { "\[workspaces\] bookmarks: nothing to save in '$g'" }
@@ -126,6 +153,12 @@ function Msaa([IntPtr]$h, [object[]]$a) { & powershell.exe -NoProfile -Execution
 function Press([IntPtr]$h, [string]$name, [int]$role) { "$(Msaa $h @('-Name', $name, '-Role', $role))" }
 function Nodes([IntPtr]$h) { ParseMsaaNodes @(Msaa $h @("-List", "-Rect")) }
 function NodeIn($nodes, [string]$name, [int]$role) { @($nodes | Where-Object { $_.shown -and $_.role -eq $role -and $_.name -eq $name } | Sort-Object t) | Select-Object -Last 1 }
+# Whether a tab named `name` is drawn in the main window within 10 s (x $slow), looked for once a second.
+function WaitDrawn([string]$name) {
+    $t0 = Get-Date
+    while (((Get-Date) - $t0).TotalSeconds -lt 10 * $slow) { Start-Sleep 1; if (NodeIn (Nodes $script:main) $name 0x25) { return $true } }
+    $false
+}
 # A restored page never loaded since is named by its address ("127.0.0.1:<port>/c16t.html"): "E18 c16t" matches that.
 function TabIn($nodes, [string]$title) {
     $page = if ($title -like "E18 *") { "*/$($title.Substring(4)).html" } else { $null }
@@ -431,7 +464,7 @@ if ($LASTEXITCODE -ne 0) { Abort "the preferences were not seeded into $prof" }
 # B2's empty workspace: Unpin without pinned rows (and never shown, so no Today tab).
 & $py -I -c "import json,sys; p=sys.argv[1]; d=json.load(open(p,encoding='utf-8')); d['workspaces'].pop(sys.argv[2]); open(p,'w',encoding='utf-8').write(json.dumps(d,ensure_ascii=False))" "$dflt\Workspace Pins" $unpin
 if ($LASTEXITCODE -ne 0) { Abort "Unpin's pinned rows were not removed from the copy" }
-$script:srv = ServePages $pageDir @("c16t", "c16u", "c16fav", "c16g1", "c16g2", "c16w2")
+$script:srv = ServePages $pageDir @("c16t", "c16u", "c16fav", "c16g1", "c16g2", "c16w2", "c16k", "c16p", "c16q", "c16r")
 if (-not $script:srv.ok) { Abort "the local pages were not served" }
 $script:e3 = $null; $script:b1 = $null; $script:b2 = $null; $script:g1 = $null
 
@@ -505,8 +538,7 @@ try {
     }
     Row "F1" {
         $r = TabMenu "E18 c16fav" @('^Add to Favorites')
-        $fav = $false; $t0 = Get-Date
-        while (-not $fav -and ((Get-Date) - $t0).TotalSeconds -lt 10 * $slow) { Start-Sleep 1; $fav = [bool](NodeIn (Nodes $script:main) "E18 c16fav - Pinned" 0x25) }
+        $fav = WaitDrawn "E18 c16fav - Pinned"
         $cn = Count $anyArch; $ca = Count $active
         # ONE close: a second would close the tab shown in its place (check-e14d2-auto's J).
         $r += "; $(TabMenu 'E18 c16fav' @('^Close( Ctrl\+W)?$'))"
@@ -721,6 +753,139 @@ if ($want -contains "W3") {
     } finally {
         NoPopups
         Say "quit 3: $(Quit)"
+    }
+}
+
+# ---- launch 4: C27 with Helium's "Keep pinned tabs across windows and sessions" OFF (R10, the owner's K) ----------
+if ($want -contains "K1") {
+    try {
+        # A profile pref: written while the browser is down, read at the launch.
+        $off = (& $py -I "$here\prefs.py" "$dflt\Preferences" "helium.browser.persistent_pins=false" | Out-String).Trim()
+        if ($LASTEXITCODE -ne 0) { throw "the toggle was not written into $dflt\Preferences ($off)" }
+        $script:log = $logs[3]
+        Launch
+        Row "K1" {
+            $s = "Work $(Go $script:main 'Work' $work)"
+            NewTab "c16k"
+            $r = TabMenu "E18 c16k" @('^Add to Favorites')
+            $fav = WaitDrawn "E18 c16k - Pinned"
+            $cf = Count (FavFiled $work)
+            $r += "; $(TabMenu 'E18 c16k' @('^Close( Ctrl\+W)?$'))"
+            $ok = WaitLog (FavFiled $work) ($cf + 1) 10
+            $why = @(Lines $anyArch | Select-Object -Last 2 | ForEach-Object { $_.Line -replace '^.*\[workspaces\] ', '' }) -join " | "
+            # Closed, not asleep: with the toggle ON the same Close leaves "E18 c16k - Pinned - Inactive tab ..." (F1).
+            $left = @(Nodes $script:main | Where-Object { $_.shown -and $_.role -eq 0x25 -and $_.name -like "E18 c16k - Pinned*" }) | Select-Object -First 1
+            $e = EntryOf "c16k"
+            Verdict "K1 toggle OFF ($s): c16k made a favorite ('E18 c16k - Pinned' drawn: $fav), then closed ($r): 'archived a manual close in Work (favorite)' $ok (the last archive lines: $why); left drawn: $(if ($left) { "'$($left.name)'" } else { 'nothing' }) (want nothing); the file's entry $(if ($e) { "favorite $($e.favorite), workspace $($e.workspace), reason $($e.reason)" } else { 'MISSING' }) (want True, Work, manual)" ($fav -and $ok -and -not $left -and $e -and $e.favorite -eq $true -and $e.workspace -eq $work -and $e.reason -eq "manual")
+        }
+        Row "K2" {
+            $ca = Count $active; $cb = Count (FavBack $work); $co = Count $screen
+            $p = Press $script:main "Archive" 0x2B
+            $null = WaitLog $screen ($co + 1) 10
+            Start-Sleep (1 * $slow)
+            # The screen's rows, in a popup (looked at first) or the window itself; never a tab. The favorite's row is
+            # NAMED "Favorite: <title>" (IDS_HELIUM_ARCHIVE_FAVORITE_ROW).
+            $hit = $null; $seen = @()
+            foreach ($w in @(Popups) + @($script:main)) {
+                $n = @(Nodes $w | Where-Object { $_.shown -and $_.role -ne 0x25 })
+                $seen += @($n | Where-Object { $_.name -match 'c16k|Favorite' } | ForEach-Object { $_.name })
+                $x = @($n | Where-Object { $_.name -match 'Favorite: E18 c16k$' }) | Select-Object -First 1
+                if ($x -and -not $hit) { $hit = [pscustomobject]@{ w = $w; n = $x } }
+            }
+            $r = if ($hit) { PressNode $hit.w $hit.n } else { "no row named 'Favorite: E18 c16k'" }
+            $ok = WaitLog (FavBack $work) ($cb + 1) 10
+            NoPopups
+            $back = WaitDrawn "E18 c16k - Pinned"
+            $acts = (Count $active) - $ca
+            $gone = -not (EntryOf "c16k")
+            Verdict "K2 the Archive ($p) shows [$($seen -join ' | ')]; the favorite's row pressed ($r): 'restored an entry into Work a favorite' $ok; 'E18 c16k - Pinned' drawn again $back; switches +$acts (want 0); the entry $(if ($gone) { 'gone from the file' } else { 'STILL in the file' })" ($hit -and $ok -and $back -and $acts -eq 0 -and $gone)
+        }
+    } catch {
+        Say "ERROR launch 4 (line $($_.InvocationInfo.ScriptLineNumber)): $_"; $script:failed++
+    } finally {
+        NoPopups
+        Say "quit 4: $(Quit)"
+    }
+}
+
+# ---- launch 5: Helium 0.22.5's drag-to-pin beside the pinned section (R10), the toggle back ON (its default) ---------
+# A drag into the Favorites box pins the tab as it enters and unpins it as it leaves (TabDragHandler::
+# HandleDraggedTabsIntoNode); the fork's own targets -- the pinned section, the rail -- are asked first
+# (BaseTabStripRegionView::GetTabDragTarget, patch 45).
+if (($want -contains "P1") -or ($want -contains "P3")) {
+    try {
+        $on = (& $py -I "$here\prefs.py" "$dflt\Preferences" "helium.browser.persistent_pins=true" | Out-String).Trim()
+        if ($LASTEXITCODE -ne 0) { throw "the toggle was not written into $dflt\Preferences ($on)" }
+        $script:log = $logs[4]
+        Launch
+        $s = "Work $(Go $script:main 'Work' $work)"
+        # The Favorites box is drawn only with a Favorite in it: c16q made one through the tab menu.
+        NewTab "c16q"
+        $m = TabMenu "E18 c16q" @('^Add to Favorites')
+        if (-not (WaitDrawn "E18 c16q - Pinned")) { throw "c16q was not made a Favorite ($m)" }
+        NewTab "c16p"
+        NewTab "c16r"
+        # Where things are drawn (window pixels, top..bottom): Favorites, pinned rows, Today tabs.
+        $n = @(Nodes $script:main | Where-Object { $_.shown })
+        $span = { param($l) if ($l.Count) { "$(($l | Measure-Object t -Minimum).Minimum)..$(($l | ForEach-Object { $_.t + $_.h } | Measure-Object -Maximum).Maximum) ($($l.Count))" } else { "none" } }
+        $favs = @($n | Where-Object { $_.role -eq 0x25 -and $_.name -match ' - Pinned($| - )' })
+        Say "layout ($s): Favorites $(& $span $favs), pinned rows $(& $span @($n | Where-Object { $_.role -eq 0x24 })), Today $(& $span @(Today $n))"
+        Row "P1" {
+            $src = TabIn (Today (Nodes $script:main)) "E18 c16p"
+            $dst = NodeIn (Nodes $script:main) "E18 c16q - Pinned" 0x25
+            if (-not $src -or -not $dst) { throw "P1: no $(if (-not $src) { "Today tab 'E18 c16p'" } else { "Favorite 'E18 c16q'" }) drawn" }
+            $co = Count (TagOut $work)
+            $r = DragTo $src $dst 0.5
+            $ok = WaitLog (TagOut $work) ($co + 1) 10
+            Start-Sleep (1 * $slow)
+            $n1 = Nodes $script:main
+            $fav = [bool](NodeIn $n1 "E18 c16p - Pinned" 0x25)
+            $today = [bool](TabIn (Today $n1) "E18 c16p")
+            $c = "Canary $(Go $script:main 'Canary' $canary)"
+            $there = [bool](NodeIn (Nodes $script:main) "E18 c16p - Pinned" 0x25)
+            $wb = Go $script:main 'Work' $work
+            Verdict "P1 Today tab c16p dragged onto the Favorite c16q ($r): 'tag Work -> none' $ok; 'E18 c16p - Pinned' drawn $fav, still a Today tab $today (want False); on $c drawn $there (want True); back on Work $wb" ($ok -and $fav -and -not $today -and $there -and $wb)
+        }
+        Row "P2" {
+            $n0 = Nodes $script:main
+            $src = NodeIn $n0 "E18 c16p - Pinned" 0x25
+            # c16r, opened by this launch: after launches 2-4 Work's Today list no longer holds launch 1's c16t.
+            $dst = TabIn (Today $n0) "E18 c16r"
+            if (-not $src -or -not $dst) { throw "P2: no $(if (-not $src) { "Favorite 'E18 c16p'" } else { "Today tab 'E18 c16r'" }) drawn" }
+            $ci = Count (TagIn $work)
+            $r = DragTo $src $dst 0.5
+            $ok = WaitLog (TagIn $work) ($ci + 1) 10
+            Start-Sleep (1 * $slow)
+            $n1 = Nodes $script:main
+            $fav = [bool](NodeIn $n1 "E18 c16p - Pinned" 0x25)
+            $today = [bool](TabIn (Today $n1) "E18 c16p")
+            Verdict "P2 the Favorite c16p dragged into the Today list onto c16r ($r): 'tag none -> Work' $ok; a Today tab again $today; still a Favorite $fav (want False)" ($ok -and $today -and -not $fav)
+        }
+        Row "P3" {
+            $n0 = Nodes $script:main
+            $src = TabIn (Today $n0) "E18 c16r"
+            # The top pinned row: an outline item between the Favorites' bottom and the first Today tab's top.
+            $favBottom = (@($n0 | Where-Object { $_.shown -and $_.role -eq 0x25 -and $_.name -match ' - Pinned($| - )' } | ForEach-Object { $_.t + $_.h }) + 0 | Measure-Object -Maximum).Maximum
+            $todayTop = (@(Today $n0 | ForEach-Object { $_.t }) + [int]::MaxValue | Measure-Object -Minimum).Minimum
+            $dst = @($n0 | Where-Object { $_.shown -and $_.role -eq 0x24 -and $_.t -ge $favBottom -and $_.t -lt $todayTop } | Sort-Object t) | Select-Object -First 1
+            if (-not $src -or -not $dst) { throw "P3: no $(if (-not $src) { "Today tab 'E18 c16r'" } else { 'pinned row' }) drawn" }
+            $cp = Count $pinItem; $co = Count (TagOut $work); $ci = Count (TagIn $work)
+            $r = DragTo $src $dst 0.75
+            $ok = WaitLog $pinItem ($cp + 1) 10
+            Start-Sleep (1 * $slow)
+            $n1 = Nodes $script:main
+            $fav = [bool](@($n1 | Where-Object { $_.shown -and $_.role -eq 0x25 -and $_.name -like "E18 c16r - Pinned*" }) | Select-Object -First 1)
+            $today = [bool](TabIn (Today $n1) "E18 c16r")
+            # On the way the tab may cross the Favorites box: pinned as it enters, unpinned as it leaves -- told, not graded.
+            $outs = (Count (TagOut $work)) - $co; $ins = (Count (TagIn $work)) - $ci
+            $item = @(Grp $pinItem)[1]
+            Verdict "P3 Today tab c16r dragged onto the lower part of the pinned row '$($dst.name)' ($r): 'pins: pinned a tab as item' $ok (item '$item'); a Favorite $fav (want False); still a Today tab $today (want False); on the way 'tag Work -> none' +$outs, 'tag none -> Work' +$ins" ($ok -and -not $fav -and -not $today)
+        }
+    } catch {
+        Say "ERROR launch 5 (line $($_.InvocationInfo.ScriptLineNumber)): $_"; $script:failed++
+    } finally {
+        NoPopups
+        Say "quit 5: $(Quit)"
     }
 }
 if ($script:srv.server) { Stop-Process -Id $script:srv.server.Id -EA SilentlyContinue }

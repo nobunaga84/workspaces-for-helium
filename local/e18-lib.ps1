@@ -71,7 +71,13 @@ public static class E18Input {
   static string Guard(IntPtr hwnd, int x, int y) {
     string e = Desktop(); if (e != null) return e;
     POINT p; p.x = x; p.y = y;
-    if (GetAncestor(WindowFromPoint(p), 2) != hwnd) return "not sent: another window is at " + x + "," + y;  // GA_ROOT
+    IntPtr w = GetAncestor(WindowFromPoint(p), 2);  // GA_ROOT
+    if (w != hwnd) {
+      // Whose window: its class and process (w8b, 11-29: refusals at the sidebar no name could explain).
+      StringBuilder c = new StringBuilder(256); GetClassName(w, c, 256); uint pid; GetWindowThreadProcessId(w, out pid);
+      string owner; try { owner = System.Diagnostics.Process.GetProcessById((int)pid).ProcessName; } catch { owner = "?"; }
+      return "not sent: another window is at " + x + "," + y + " (" + owner + " pid " + pid + ", class " + c + ")";
+    }
     return null;
   }
   // Moves there and checks it got there (a DPI mismatch would not).

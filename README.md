@@ -43,6 +43,11 @@ workspace for when you turn them back on.
 - **New windows follow you.** Ctrl+N opens on the workspace you were in.
 - **Reopening keeps the workspace.** Ctrl+Shift+T and Recently Closed bring a tab, group or window back
   into the workspace it came from, with its names and order.
+- **A restart loads nothing.** When the browser reopens your windows, each one shows a New Tab in the
+  workspace you were in (Home if a Favorite was in front); your tabs come back asleep and load when you
+  click them. The New Tab closes itself when you move on without using it. Going to another workspace for
+  the first time after that loads nothing either: it shows a page that is already loaded there (a Favorite
+  you opened, say), or a New Tab that also closes itself.
 - **A sound badge.** A workspace's button shows a speaker (or camera, microphone, screen sharing) while
   one of its tabs that you cannot see is using it. Click it to go there.
 - **Closing a tab** takes you to the tab of the same workspace you used last.
@@ -60,7 +65,9 @@ workspace for when you turn them back on.
   ("Use current page").
 - **Select several** with Ctrl+click or Shift+click, then move, close, delete or drag them together.
 - **Pinned split views.** Two pages side by side, kept as one pinned row, as in Arc.
-- **Favorites as tiles.** "Add to Favorites" puts a page in a row of Arc-style tiles at the top.
+- **Favorites as tiles.** "Add to Favorites" puts a page in a row of Arc-style tiles at the top. You can
+  also drag a tab onto the tiles, or drag a tile down into the list to make it a tab of the workspace you
+  are in.
 - Counts in the section headers; a folder opens when you hover over it while dragging.
 
 ### Anchored tabs

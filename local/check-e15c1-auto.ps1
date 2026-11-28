@@ -32,6 +32,17 @@ function ListTabs {
     } | Sort-Object top)
 }
 function ShownTabs { @(ListTabs | ForEach-Object { $_.name }) }
+# Wish 8 (patch 116): a restart opens on a stand-in New Tab that closes itself once it is left untouched. A list taken
+# before that close names it, the list after does not: `list` loses one "New Tab" when the log's close line came after
+# `closedBefore` was counted. What a row grades is unchanged (w8 suite, 11-27: S and T's Home failed on it).
+# Wish 8b (patch 117): a first visit to a space whose pages all sleep opens one too, and logs its close as "switch:"
+# (w8b suite, 11-29: T's Work, Canary, Private and Unpin failed on it).
+function StandInClosed([string]$log) { @(Select-String -Path $log -Pattern '(restart|switch): the untouched stand-in New Tab closed').Count }
+function WithoutStandIn($list, [string]$log, [int]$closedBefore) {
+    $l = [System.Collections.Generic.List[string]]::new(); foreach ($x in @($list) -ne $null) { $l.Add($x) }
+    if ((StandInClosed $log) -gt $closedBefore) { [void]$l.Remove('New Tab') }
+    $l.ToArray()
+}
 # The list is exactly `before` with one "New Tab" put at `at` (0 = the top, -1 = the end).
 function Inserted($before, $after, [int]$at) {
     # -ne $null: an empty list comes back from a function as $null, and @($null) is ONE item.
@@ -106,12 +117,13 @@ $logS = "$ws\$Tag-S.log"; Launch $logS
 Verdict "S: the section drew its 7 rows" (WaitLog $logS "pins: drew 7 row\(s\) of 'default'" 30)
 Start-Sleep 3
 Verdict "S: '+ New Tab' is shown once -- the section's; the bottom one is hidden" ((NewTabButtons) -eq 1)
-$t0 = ShownTabs; Show "list before" $t0
+$t0 = ShownTabs; Show "list before" $t0; $closed0 = StandInClosed $logS
 # The page opens '#one' itself when first shown (e15c1-page.html): a link from the pinned page.
 Press "Links page"
 Verdict "S: the pinned page opened" (WaitLog $logS "pins: opened item 'lk'$" 10)
 Verdict "S: a link from the pinned page was placed by the fork (log)" (WaitLog $logS "new tab at index \d+ \(a link from a pinned page\)" 15)
 Start-Sleep 3
+$t0 = @(WithoutStandIn $t0 $logS $closed0); Show "list before, the stand-in's close counted" $t0
 $t1 = ShownTabs; Show "list" $t1
 Verdict "S: ...at the top of the list" (($t1 -join '|') -eq ((@('E15c1 one') + $t0) -join '|'))
 # Shown again, it opens '#two'.
@@ -169,7 +181,7 @@ if (-not $SkipBig) {
         $r = Press $w 0x2B
         if ($r -notmatch 'pressed') { "      (no rail button '$w')"; continue }
         Start-Sleep 3
-        $before = ShownTabs
+        $before = ShownTabs; $closed0 = StandInClosed $logT
         $k = (Placed $logT).Count
         $null = Press "New Tab" 0x2B
         if (WaitCount $logT "\[workspaces\] new tab at index" ($k + 1) 15) {
@@ -177,6 +189,7 @@ if (-not $SkipBig) {
         } else { "MEASURE  ${w}: not placed by the fork (an empty list goes to the end)" }
         Start-Sleep 3
         $after = ShownTabs
+        $before = @(WithoutStandIn $before $logT $closed0)
         if (-not (Inserted $before $after 0)) { Show "before" $before; Show "after" $after }
         Verdict "T: '$w': the new tab is drawn first, the other $($before.Count) in their order" (Inserted $before $after 0)
     }

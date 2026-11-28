@@ -1,14 +1,14 @@
 --- a/chrome/browser/ui/tabs/helium_pins_util.cc
 +++ b/chrome/browser/ui/tabs/helium_pins_util.cc
-@@ -25,6 +25,7 @@
+@@ -26,6 +26,7 @@
  #include "chrome/browser/ui/tabs/pinned_tab_service_factory.h"
  #include "chrome/browser/ui/tabs/tab_close_types_data.h"
  #include "chrome/browser/ui/tabs/tab_strip_model.h"
 +#include "chrome/browser/ui/tabs/tab_strip_model_delegate.h"
  #include "chrome/browser/ui/tabs/tab_utils.h"
+ #include "chrome/common/pref_names.h"
  #include "components/performance_manager/public/performance_manager.h"
- #include "components/split_tabs/split_tab_id.h"
-@@ -100,8 +101,12 @@ tabs::TabInterface* FindReplacementTab(
+@@ -103,8 +104,12 @@ tabs::TabInterface* FindReplacementTab(
    tabs::TabInterface* best = nullptr;
    for (int index = 0; index < model->count(); ++index) {
      tabs::TabInterface* const tab = model->GetTabAtIndex(index);

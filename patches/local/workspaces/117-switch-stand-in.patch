@@ -1,0 +1,249 @@
+--- a/chrome/browser/ui/tabs/workspaces/workspace_service.cc
++++ b/chrome/browser/ui/tabs/workspaces/workspace_service.cc
+@@ -280,6 +280,23 @@ base::Time LeftAt(const tabs::TabInterfa
+   return data ? data->left_at() : base::Time();
+ }
+ 
++// Wish 8b (patch 117): whether showing `tab` would load a page -- it, or the
++// other half of its split, asleep: Helium's own test (discarded, or restored
++// and never loaded since).
++bool ShowsSleepingPage(const TabStripModel& model, tabs::TabInterface* tab) {
++  if (helium_pins::IsHibernated(tab->GetContents())) {
++    return true;
++  }
++  if (const std::optional<split_tabs::SplitTabId> split = tab->GetSplit()) {
++    for (tabs::TabInterface* const half : model.GetSplitData(*split)->ListTabs()) {
++      if (helium_pins::IsHibernated(half->GetContents())) {
++        return true;
++      }
++    }
++  }
++  return false;
++}
++
+ // C32: what "the same address" means to Close duplicate tabs (D7): the URL
+ // without its #part, so a #section link is the page it is on. Empty for an
+ // invalid URL, which is nobody's duplicate -- and whose spec() is fatal.
+@@ -473,7 +490,13 @@ void WorkspaceService::SwitchToWorkspace
+   // Mutating the model is legal here and nowhere else in this class: this runs
+   // from BrowserCommandController, outside the observer scope design 2.2
+   // forbids mutating from.
+-  const int target = TargetTabIndexForActiveWorkspace();
++  // Wish 8b (patch 117): a first visit -- no tab remembered here this
++  // session, as after a restart -- never lands on a sleeping page, which
++  // showing would load: the awake tab used most recently, else a stand-in.
++  int target = RememberedTabIndex();
++  if (target == TabStripModel::kNoTab) {
++    target = MostRecentAwakeTabIndex();
++  }
+   if (target != TabStripModel::kNoTab) {
+     tab_strip_->ActivateTabAt(target);
+     return;
+@@ -488,8 +511,9 @@ void WorkspaceService::SwitchToWorkspace
+   // because this target must not depend on //chrome/browser/ui (design 3.1),
+   // and the delegate is an interface //chrome/browser/ui/tabs already owns.
+   // The new tab is stamped into this workspace by the insert path, since
+-  // active_guid_ has already moved.
+-  tab_strip_->delegate()->AddTabAt(GURL(), /*index=*/-1, /*foreground=*/true);
++  // active_guid_ has already moved. Wish 8b (patch 117): a stand-in, so it
++  // closes itself when left untouched, as a first visit's does.
++  OpenSwitchStandIn();
+ }
+ 
+ void WorkspaceService::EnterWorkspaceForInsert(std::string_view guid) {
+@@ -1698,14 +1722,9 @@ int WorkspaceService::TargetTabIndexForA
+   // Both have to be re-checked: the handle answers null once the tab is
+   // closed, GetIndexOfTab answers kNoTab once it has been dragged into another
+   // window, and IsTabVisible answers false if it was re-tagged while away.
+-  const auto it = last_active_.find(active_guid_);
+-  if (it != last_active_.end()) {
+-    if (tabs::TabInterface* remembered = it->second.Get()) {
+-      const int index = tab_strip_->GetIndexOfTab(remembered);
+-      if (index != TabStripModel::kNoTab && IsTabOnScreen(remembered)) {
+-        return index;
+-      }
+-    }
++  if (const int remembered = RememberedTabIndex();
++      remembered != TabStripModel::kNoTab) {
++    return remembered;
+   }
+ 
+   // Falling back to any tab that is on screen, which includes a pinned tab.
+@@ -1723,6 +1742,65 @@ int WorkspaceService::TargetTabIndexForA
+   return TabStripModel::kNoTab;
+ }
+ 
++int WorkspaceService::RememberedTabIndex() const {
++  const auto it = last_active_.find(active_guid_);
++  if (it != last_active_.end()) {
++    if (tabs::TabInterface* remembered = it->second.Get()) {
++      const int index = tab_strip_->GetIndexOfTab(remembered);
++      if (index != TabStripModel::kNoTab && IsTabOnScreen(remembered)) {
++        return index;
++      }
++    }
++  }
++  return TabStripModel::kNoTab;
++}
++
++int WorkspaceService::MostRecentAwakeTabIndex() const {
++  // One walk, the strip's own iterator and a counter (LOCAL.md 37), only on a
++  // first visit. The first awake tab wins a tie; a later one only by a later
++  // time; a tab never left (a null time) counts as the oldest.
++  int best = TabStripModel::kNoTab;
++  base::Time best_left;
++  int index = 0;
++  for (tabs::TabInterface* const tab : *tab_strip_) {
++    const int i = index++;
++    if (!IsTabOnScreen(tab) || IsDrawnAsPinnedRow(tab)) {
++      continue;
++    }
++    if (const std::optional<tab_groups::TabGroupId> group = tab->GetGroup();
++        group && tab_strip_->IsGroupCollapsed(*group)) {
++      continue;
++    }
++    if (ShowsSleepingPage(*tab_strip_, tab)) {
++      continue;
++    }
++    const base::Time left = LeftAt(tab);
++    if (best != TabStripModel::kNoTab && left <= best_left) {
++      continue;
++    }
++    best = i;
++    best_left = left;
++  }
++  return best;
++}
++
++void WorkspaceService::OpenSwitchStandIn() {
++  // The empty-space branch's insert, as before: active_guid_ has moved, so
++  // the insert path stamps the tab into this workspace.
++  tabs::TabInterface* const before = tab_strip_->GetActiveTab();
++  tab_strip_->delegate()->AddTabAt(GURL(), /*index=*/-1, /*foreground=*/true);
++  // Only a tab this call put in front is a stand-in: should a delegate ever
++  // add it in the background, the tab already in front -- maybe the user's
++  // own New Tab -- must not be closed for it (review 117 #1).
++  tabs::TabInterface* const added = tab_strip_->GetActiveTab();
++  if (!added || added == before) {
++    return;
++  }
++  stand_in_tabs_.push_back(added->GetHandle());
++  LOG(INFO) << "[workspaces] switch: a stand-in New Tab in '" << active_guid_
++            << "'";
++}
++
+ void WorkspaceService::EnsureActiveTabVisible() {
+   if (!IsEnabled()) {
+     return;
+@@ -1982,14 +2060,20 @@ void WorkspaceService::OnTabStripModelCh
+         ->set_left_at(base::Time::Now());
+   }
+ 
+-  // Wish 8 (patch 116): the restart's stand-in was left. Closed later, never
+-  // from here (design 2.2), and only if it is still untouched then.
++  // Wish 8 (patches 116, 117): a stand-in was left. Closed later, never from
++  // here (design 2.2), and only if it is still untouched then. The handle of
++  // the tab left goes with the task: a switch's stand-in can open right after
++  // the restart's, and must not take its place.
+   if (selection.active_tab_changed() && selection.old_tab &&
+-      selection.old_tab == restart_stand_in_tab_.Get()) {
++      std::ranges::any_of(stand_in_tabs_,
++                          [&](const tabs::TabHandle& handle) {
++                            return handle.Get() == selection.old_tab;
++                          })) {
+     base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+         FROM_HERE,
+-        base::BindOnce(&WorkspaceService::CloseRestartStandInIfUntouched,
+-                       weak_factory_.GetWeakPtr()));
++        base::BindOnce(&WorkspaceService::CloseStandInIfUntouched,
++                       weak_factory_.GetWeakPtr(),
++                       selection.old_tab->GetHandle()));
+   }
+ 
+   // Stamping is deliberately NOT behind IsEnabled(). A tab opened while the
+@@ -2501,18 +2585,31 @@ bool WorkspaceService::OpenRestartStandI
+   // front, so the active tab is the stand-in.
+   tab_strip_->delegate()->AddTabAt(GURL(), -1, /*foreground=*/true);
+   restart_stand_in_tab_ = tab_strip_->GetActiveTab()->GetHandle();
++  stand_in_tabs_.push_back(restart_stand_in_tab_);
+   LOG(INFO) << "[workspaces] restart: a stand-in New Tab in '" << active_guid_
+             << "'";
+   return true;
+ }
+ 
+-void WorkspaceService::CloseRestartStandInIfUntouched() {
+-  tabs::TabInterface* const tab = restart_stand_in_tab_.Get();
+-  // Gone (closed by hand), or in front again: nothing to do yet.
+-  if (!tab || tab == tab_strip_->GetActiveTab()) {
++void WorkspaceService::CloseStandInIfUntouched(tabs::TabHandle left) {
++  tabs::TabInterface* const tab = left.Get();
++  // In front again: nothing to do yet; it stays a stand-in, and leaving it
++  // again posts another close.
++  if (tab && tab == tab_strip_->GetActiveTab()) {
++    return;
++  }
++  // Gone (closed by hand) or decided now: off the list, and any other
++  // handle whose tab is gone with it.
++  std::erase_if(stand_in_tabs_, [&](const tabs::TabHandle& handle) {
++    return !handle.Get() || handle.Get() == tab;
++  });
++  if (!tab) {
+     return;
+   }
+-  restart_stand_in_tab_ = tabs::TabHandle();
++  const bool restart = tab == restart_stand_in_tab_.Get();
++  if (restart) {
++    restart_stand_in_tab_ = tabs::TabHandle();
++  }
+   const int index = tab_strip_->GetIndexOfTab(tab);
+   // Used (an address typed, a search): a normal tab from now on. Left before
+   // its New Tab page committed (a click right after the restart) counts as
+@@ -2528,7 +2625,8 @@ void WorkspaceService::CloseRestartStand
+   if (!untouched || index == TabStripModel::kNoTab) {
+     return;
+   }
+-  LOG(INFO) << "[workspaces] restart: the untouched stand-in New Tab closed";
++  LOG(INFO) << "[workspaces] " << (restart ? "restart" : "switch")
++            << ": the untouched stand-in New Tab closed";
+   // CLOSE_NONE: no Recently Closed entry for a blank page.
+   tab_strip_->CloseWebContentsAt(index, TabCloseTypes::CLOSE_NONE);
+ }
+--- a/chrome/browser/ui/tabs/workspaces/workspace_service.h
++++ b/chrome/browser/ui/tabs/workspaces/workspace_service.h
+@@ -789,9 +789,23 @@ class WorkspaceService : public TabStrip
+   // Wish 8 (patch 116): WindowRestartStandIn::open (see there).
+   bool OpenRestartStandIn(const std::map<std::string, std::string>& extra_data,
+                           bool pinned);
+-  // Wish 8: the posted end of leaving the stand-in. Closes it while it is
+-  // still an untouched New Tab page and not in front again.
+-  void CloseRestartStandInIfUntouched();
++  // Wish 8 (patches 116, 117): the posted end of leaving a stand-in, the
++  // restart's or a switch's. Closes `left` while it is still an untouched New
++  // Tab page and not in front again; the handle travels with the task, so a
++  // second stand-in opened meanwhile cannot take its place.
++  void CloseStandInIfUntouched(tabs::TabHandle left);
++
++  // Wish 8b (patch 117): the tab last used in the active workspace this
++  // session, if it is still there and on screen; else kNoTab. Rule 1 of a
++  // switch, and the first half of TargetTabIndexForActiveWorkspace().
++  int RememberedTabIndex() const;
++  // Wish 8b: a first visit's landing tab -- of the tabs on screen in the
++  // active workspace (no open pinned-page row, none in a collapsed group),
++  // the awake one left most recently; kNoTab when every one is asleep.
++  int MostRecentAwakeTabIndex() const;
++  // Wish 8b: a stand-in New Tab in the active workspace, in front. Only from
++  // SwitchToWorkspace (design 2.2: not from an observer).
++  void OpenSwitchStandIn();
+ 
+   // Applies the collection rule to `tab` given the tags of the other members
+   // it is joining. Shared by the group and split paths, which differ only in
+@@ -1083,6 +1097,9 @@ class WorkspaceService : public TabStrip
+   // -- null once it was left, closed or used.
+   WindowRestartStandIn restart_stand_in_;
+   tabs::TabHandle restart_stand_in_tab_;
++  // Wish 8b (patch 117): every stand-in still open and not used -- the
++  // restart's and each first visit's -- until it is left, closed or used.
++  std::vector<tabs::TabHandle> stand_in_tabs_;
+ 
+   // For EnsureActiveTabVisible(), which is posted and so can outlive the
+   // window that scheduled it -- closing the last tab of a window schedules the

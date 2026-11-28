@@ -426,8 +426,14 @@ open(p, 'w', encoding='utf-8').write(json.dumps(d, ensure_ascii=False))
             function Bottom($nodes) { @($nodes | Where-Object { $_.l -lt $c[0] + 80 -and $_.t + $_.h -gt $c[1] + $c[3] - 200 } | Sort-Object t) }
             $home1 = HomeChip $n
             Diag "the column's bottom 200 px after W30 pressed" { Bottom $n }
-            $aimY = if ($last) { $last.t + [int]($last.h / 2) }
-            $wh = if ($last -and (Inside $last)) { [E18Input]::Wheel($script:main, $last.l + [int]($last.w / 2), $aimY, @(120, 120, 120, 120, 120, 120, 120, 120, 120, 120), 60) } else { "W30 not on screen" }
+            # Aimed at the chip of W30's column nearest the window's middle, not at W30 (w8b suite, 11-29): since patch
+            # 117 the first visit to W30 adds its stand-in New Tab's row, the column is one row shorter, and W30 comes
+            # to rest under "+" -- a wheel there lands on "+" (the rail's own follow-up, ideas.md). Any chip of the
+            # column scrolls it.
+            $mid = $c[1] + [int]($c[3] / 2)
+            $aim = @($n | Where-Object { $_.shown -and $_.role -eq 0x2B -and $_.name -match '^W\d\d$' -and $last -and [Math]::Abs($_.l - $last.l) -le 6 -and (Inside $_) } | Sort-Object { [Math]::Abs($_.t + $_.h / 2 - $mid) }) | Select-Object -First 1
+            $aimY = if ($aim) { $aim.t + [int]($aim.h / 2) }
+            $wh = if ($aim) { [E18Input]::Wheel($script:main, $aim.l + [int]($aim.w / 2), $aimY, @(120, 120, 120, 120, 120, 120, 120, 120, 120, 120), 60) } else { "no chip of W30's column on screen" }
             Start-Sleep (1 * $slow)
             $n = @(Nodes $script:main)
             $home2 = HomeChip $n
@@ -452,7 +458,7 @@ open(p, 'w', encoding='utf-8').write(json.dumps(d, ensure_ascii=False))
             Start-Sleep (2 * $slow)
             $p3 = NodeIn (Nodes $script:main) $plus 0x39
             $in3 = Inside $p3
-            Verdict "R21 R2-21 30 workspaces ($chips W chips drawn), collapsed, client $($c[1])..$($c[1] + $c[3]): '+' at $(Spot $p1) inside $in1; W30 pressed ($pr) shown $sw, now at $(Spot $last), '+' at $(Spot $p2): both inside $in2; the wheel up over it ($wh): Home's chip $(Spot $home1) -> $(Spot $home2), scrolled back $scrolled; $pic; expand on hover on ($hv), the pointer on the bar ($ho): '+' at $(Spot $p4) inside $inH, $pic2; expanded ($xp): '+' at $(Spot $p3) inside $in3" ($chips -ge 25 -and $in1 -and $sw -and $in2 -and $scrolled -and $inH -and $in3)
+            Verdict "R21 R2-21 30 workspaces ($chips W chips drawn), collapsed, client $($c[1])..$($c[1] + $c[3]): '+' at $(Spot $p1) inside $in1; W30 pressed ($pr) shown $sw, now at $(Spot $last), '+' at $(Spot $p2): both inside $in2; the wheel up over the column's middle chip '$(if ($aim) { $aim.name } else { 'none' })' ($wh): Home's chip $(Spot $home1) -> $(Spot $home2), scrolled back $scrolled; $pic; expand on hover on ($hv), the pointer on the bar ($ho): '+' at $(Spot $p4) inside $inH, $pic2; expanded ($xp): '+' at $(Spot $p3) inside $in3" ($chips -ge 25 -and $in1 -and $sw -and $in2 -and $scrolled -and $inH -and $in3)
         }
     }
 } catch {

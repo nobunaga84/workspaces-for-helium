@@ -1,0 +1,214 @@
+--- a/chrome/browser/sessions/session_restore.cc
++++ b/chrome/browser/sessions/session_restore.cc
+@@ -1115,8 +1115,28 @@ class SessionRestoreImpl : public Browse
+                  did_show_browser);
+     };
+ 
+-    if (restoring_into_empty_browser &&
+-        !window.tabs[selected_tab_index]->navigations.empty()) {
++    // Helium Workspaces (wish 8, patch 116): a restart into an empty window
++    // shows a stand-in New Tab page and leaves every session tab asleep, the
++    // selected one too. The stand-in goes in FIRST -- an empty tab strip
++    // activates its first insertion -- and the session's tabs land before it.
++    // Not another device's window opened from Recent tabs: that page was asked
++    // for (review #1).
++    workspaces::WindowRestartStandIn* const stand_in =
++        restoring_into_empty_browser && !is_foreign_session_restore_
++            ? workspaces::WindowRestartStandIn::Get(
++                  browser->GetUnownedUserDataHost())
++            : nullptr;
++    const bool use_stand_in =
++        stand_in &&
++        stand_in->open.Run(window.tabs[selected_tab_index]->extra_data,
++                           window.tabs[selected_tab_index]->pinned);
++    if (use_stand_in) {
++      if (browser != browser_) {
++        did_show_browser = true;
++      }
++      ShowBrowser(browser, browser->GetTabStripModel()->active_index());
++    } else if (restoring_into_empty_browser &&
++               !window.tabs[selected_tab_index]->navigations.empty()) {
+       // An empty tab strip activates and loads its first insertion. Insert the
+       // selected tab first; later insertions shift it to its saved position.
+       restore_tab_at_index(selected_tab_index, next_insertion_index,
+@@ -1127,7 +1147,7 @@ class SessionRestoreImpl : public Browse
+       if (window.tabs[source_index]->navigations.empty()) {
+         continue;
+       }
+-      if (!restoring_into_empty_browser ||
++      if (use_stand_in || !restoring_into_empty_browser ||
+           source_index != selected_tab_index) {
+         restore_tab_at_index(source_index, next_insertion_index,
+                              /*select=*/false);
+--- a/chrome/browser/ui/tabs/workspaces/workspace_service.cc
++++ b/chrome/browser/ui/tabs/workspaces/workspace_service.cc
+@@ -303,10 +303,13 @@ WorkspaceService::WorkspaceService(
+       known_guids_(prefs::GetWorkspaceGuids(prefs)),
+       site_rules_(prefs::SiteRules(prefs::GetWorkspaces(prefs))),
+       folders_(unowned_user_data_host),
++      restart_stand_in_(unowned_user_data_host),
+       scoped_data_holder_(unowned_user_data_host, *this) {
+   enabled_pref_ = prefs_ && prefs_->GetBoolean(prefs::kHeliumWorkspacesEnabled);
+   folders_.persist = base::BindRepeating(&WorkspaceService::PersistFolders,
+                                          base::Unretained(this));
++  restart_stand_in_.open = base::BindRepeating(
++      &WorkspaceService::OpenRestartStandIn, base::Unretained(this));
+   tab_strip_->AddObserver(this);
+   LOG(INFO) << "[workspaces] a window opens on workspace '" << active_guid_
+             << "'";
+@@ -1979,6 +1982,16 @@ void WorkspaceService::OnTabStripModelCh
+         ->set_left_at(base::Time::Now());
+   }
+ 
++  // Wish 8 (patch 116): the restart's stand-in was left. Closed later, never
++  // from here (design 2.2), and only if it is still untouched then.
++  if (selection.active_tab_changed() && selection.old_tab &&
++      selection.old_tab == restart_stand_in_tab_.Get()) {
++    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE,
++        base::BindOnce(&WorkspaceService::CloseRestartStandInIfUntouched,
++                       weak_factory_.GetWeakPtr()));
++  }
++
+   // Stamping is deliberately NOT behind IsEnabled(). A tab opened while the
+   // gate is shut still joins whichever workspace was last active, so it
+   // reappears where the user would expect on the way back to vertical.
+@@ -2468,6 +2481,58 @@ void WorkspaceService::PersistFolders()
+       pins::FolderStatesToString(folders_.states));
+ }
+ 
++bool WorkspaceService::OpenRestartStandIn(
++    const std::map<std::string, std::string>& extra_data,
++    bool pinned) {
++  if (!IsEnabled()) {
++    return false;
++  }
++  // The space today's restart reaches by following the selected tab: its
++  // saved tag. None or empty (a tab saved before Workspaces) is Home, and so
++  // is a Favorite: drawn in every space, the auto-switch never follows it,
++  // and the tag a copy of it carries is the space its window showed when
++  // Helium put the copy there, long ago maybe (check-w8 R4, 11-27). A deleted
++  // space SetActiveWorkspace resolves itself.
++  const auto it = extra_data.find(kWorkspaceExtraDataKey);
++  SetActiveWorkspace(pinned || it == extra_data.end() || it->second.empty()
++                         ? std::string_view(kDefaultWorkspaceGuid)
++                         : std::string_view(it->second));
++  // Not from an observer: the restore code calls this (design 2.2). Added in
++  // front, so the active tab is the stand-in.
++  tab_strip_->delegate()->AddTabAt(GURL(), -1, /*foreground=*/true);
++  restart_stand_in_tab_ = tab_strip_->GetActiveTab()->GetHandle();
++  LOG(INFO) << "[workspaces] restart: a stand-in New Tab in '" << active_guid_
++            << "'";
++  return true;
++}
++
++void WorkspaceService::CloseRestartStandInIfUntouched() {
++  tabs::TabInterface* const tab = restart_stand_in_tab_.Get();
++  // Gone (closed by hand), or in front again: nothing to do yet.
++  if (!tab || tab == tab_strip_->GetActiveTab()) {
++    return;
++  }
++  restart_stand_in_tab_ = tabs::TabHandle();
++  const int index = tab_strip_->GetIndexOfTab(tab);
++  // Used (an address typed, a search): a normal tab from now on. Left before
++  // its New Tab page committed (a click right after the restart) counts as
++  // untouched: only the page's own first load is under way (review #2).
++  content::WebContents* const contents = tab->GetContents();
++  const GURL& shown = contents->GetVisibleURL();
++  const bool untouched =
++      IsUntouchedNewTabPage(contents) ||
++      (contents->GetController().IsInitialNavigation() &&
++       shown.SchemeIs(content::kChromeUIScheme) &&
++       shown.host() == chrome::kChromeUINewTabHost);
++  // Another window's now (dragged there): not this window's to close.
++  if (!untouched || index == TabStripModel::kNoTab) {
++    return;
++  }
++  LOG(INFO) << "[workspaces] restart: the untouched stand-in New Tab closed";
++  // CLOSE_NONE: no Recently Closed entry for a blank page.
++  tab_strip_->CloseWebContentsAt(index, TabCloseTypes::CLOSE_NONE);
++}
++
+ void WorkspaceService::ApplyCollectionGuid(
+     tabs::TabInterface* tab,
+     const std::vector<std::string>& member_guids) {
+--- a/chrome/browser/ui/tabs/workspaces/workspace_service.h
++++ b/chrome/browser/ui/tabs/workspaces/workspace_service.h
+@@ -786,6 +786,13 @@ class WorkspaceService : public TabStrip
+   // the value at every rebuild of the file.
+   void PersistFolders();
+ 
++  // Wish 8 (patch 116): WindowRestartStandIn::open (see there).
++  bool OpenRestartStandIn(const std::map<std::string, std::string>& extra_data,
++                          bool pinned);
++  // Wish 8: the posted end of leaving the stand-in. Closes it while it is
++  // still an untouched New Tab page and not in front again.
++  void CloseRestartStandInIfUntouched();
++
+   // Applies the collection rule to `tab` given the tags of the other members
+   // it is joining. Shared by the group and split paths, which differ only in
+   // how the membership is looked up.
+@@ -1071,6 +1078,12 @@ class WorkspaceService : public TabStrip
+   // cannot depend on this target, save and restore it through :tab_data.
+   WindowFolders folders_;
+ 
++  // Wish 8 (patch 116): the restart's stand-in New Tab, opened through this
++  // (session_restore.cc cannot depend on this target), and the tab it opened
++  // -- null once it was left, closed or used.
++  WindowRestartStandIn restart_stand_in_;
++  tabs::TabHandle restart_stand_in_tab_;
++
+   // For EnsureActiveTabVisible(), which is posted and so can outlive the
+   // window that scheduled it -- closing the last tab of a window schedules the
+   // repair and then destroys this service before it runs.
+--- a/chrome/browser/ui/tabs/workspaces/workspace_session_data.cc
++++ b/chrome/browser/ui/tabs/workspaces/workspace_session_data.cc
+@@ -208,6 +208,13 @@ WindowFolders::WindowFolders(ui::Unowned
+ 
+ WindowFolders::~WindowFolders() = default;
+ 
++DEFINE_USER_DATA(WindowRestartStandIn);
++
++WindowRestartStandIn::WindowRestartStandIn(ui::UnownedUserDataHost& host)
++    : scoped_data_holder_(host, *this) {}
++
++WindowRestartStandIn::~WindowRestartStandIn() = default;
++
+ void PopulateWindowExtraData(const ui::UnownedUserDataHost& host,
+                              std::map<std::string, std::string>* data) {
+   const WindowFolders* const folders = WindowFolders::Get(host);
+--- a/chrome/browser/ui/tabs/workspaces/workspace_session_data.h
++++ b/chrome/browser/ui/tabs/workspaces/workspace_session_data.h
+@@ -222,6 +222,32 @@ class WindowFolders {
+   ui::ScopedUnownedUserData<WindowFolders> scoped_data_holder_;
+ };
+ 
++// Wish 8 (patch 116): how a restart's restore asks the window for its
++// stand-in New Tab -- a restart shows a New Tab page and leaves every session
++// tab asleep. Kept on the window as unowned user data by its WorkspaceService
++// (a member, as WindowFolders), so session_restore.cc reaches it without
++// depending on ":workspaces".
++class WindowRestartStandIn {
++ public:
++  DECLARE_USER_DATA(WindowRestartStandIn);
++
++  explicit WindowRestartStandIn(ui::UnownedUserDataHost& host);
++  WindowRestartStandIn(const WindowRestartStandIn&) = delete;
++  WindowRestartStandIn& operator=(const WindowRestartStandIn&) = delete;
++  ~WindowRestartStandIn();
++
++  // Moves the window into the space the selected session tab's `extra_data`
++  // names (`pinned`: it was a Favorite) and opens the stand-in there, in
++  // front. False, and nothing done, when the window takes none (Workspaces
++  // off, the classic layout). The service's OpenRestartStandIn.
++  base::RepeatingCallback<bool(const std::map<std::string, std::string>&,
++                               bool pinned)>
++      open;
++
++ private:
++  ui::ScopedUnownedUserData<WindowRestartStandIn> scoped_data_holder_;
++};
++
+ // Adds the window's folder states to `data`, the window's extra data as the
+ // session rebuild and Recently Closed write it. Nothing for a window without
+ // WindowFolders, or with no word of its own: the pins file stands in.

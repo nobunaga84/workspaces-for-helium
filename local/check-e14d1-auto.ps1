@@ -433,13 +433,14 @@ try {
     Launch 2
     Verdict "E: both windows came back" (WaitWindows 2 60)
     Alive
-    # The control: a restored tab that loads is seen by the server, so 0 requests below means never loaded.
-    Verdict "E: window 2's active page 'E14d1 three' loaded at the restart (the request log sees loads)" (WaitReq "three" ($three + 1) 30)
-    Start-Sleep 3
-    Verdict "E: 'E14d1 four' NOT requested since the restart -- never loaded" ((Requests "four") -eq $four)
-    # Window 2 by its LOADED page: a never-loaded tab is named by its address, not its title (the second run:
-    # "127.0.0.1:<port>/four.html").
-    $w2 = WindowWith "E14d1 three"
+    # Wish 8 (patch 116): a restart loads no page -- each window opens on a stand-in New Tab, every session tab
+    # asleep, the one in front at the close too (before 116 this row graded "three" loaded). The control that the
+    # request log sees loads moves to the click on "three" below, which wakes it.
+    Start-Sleep 5
+    Verdict "E: nothing loaded at the restart -- 'three' and 'four' not requested; a stand-in New Tab in each window ($(Count $log 'restart: a stand-in New Tab in'), want 2)" ((Requests "three") -eq $three -and (Requests "four") -eq $four -and (Count $log "restart: a stand-in New Tab in") -eq 2)
+    # Window 2 by "three", asleep since the restart and so named by its address (as PageTab names it; written out
+    # here because no window is chosen yet for PageTab to look in).
+    $w2 = WindowWith "127.0.0.1:$port/three.html"
     if ($w2 -eq [IntPtr]::Zero) {
         # Say what each window does hold, so a name that differs is visible rather than guessed.
         $a = [Input]::Other((Pid1), [IntPtr]::Zero)
@@ -452,9 +453,13 @@ try {
     }
     $w1 = [Input]::Other((Pid1), $w2)
     [Input]::Place($w1, 0, 0, 1280, 1400); [Input]::Place($w2, 1280, 0, 1280, 1400)
-    # Brought in front by a click on its ACTIVE page: a click on "four" would load it.
-    $script:win = $w2; $null = WaitShown "E14d1 three" 15
-    "      E: " + (ClickTab "E14d1 three") + ", Ctrl+Shift+W " + [Input]::Keys((Pid1), $true, 0x57)
+    # Brought in front by a click on "three", which wakes it (a click on "four" would load "four" instead): the
+    # control -- a restored tab that loads is seen by the server, so the 0 requests above mean never loaded.
+    $script:win = $w2
+    "      E: " + (ClickTab (PageTab "three"))
+    Verdict "E: 'three', woken by the click, was requested (the request log sees loads)" (WaitReq "three" ($three + 1) 30)
+    $null = WaitShown "E14d1 three" 15
+    "      E: Ctrl+Shift+W " + [Input]::Keys((Pid1), $true, 0x57)
     $script:win = $w1
     Verdict "E: two 'archived a window close' in Work" ((WaitCount $log $window 2 15) -and (Count $log $window) -eq 2 -and (Count $log $refused) -eq 0)
     Verdict "E: window 1 stays" (WaitWindows 1)
@@ -464,7 +469,7 @@ try {
     Verdict "E: 'E14d1 four' still never requested -- archived at its address without a load" ((Requests "four") -eq $four)
 
     # F: Ctrl+Shift+T reopens the window and takes both closes back out
-    "      F: " + (ClickTab "E14d1 one") + ", Ctrl+Shift+T " + [Input]::Keys((Pid1), $true, 0x54)
+    "      F: " + (ClickTab (PageTab "one")) + ", Ctrl+Shift+T " + [Input]::Keys((Pid1), $true, 0x54)
     $w2 = Second; Alive
     Verdict "F: window 2 came back" ($w2 -ne [IntPtr]::Zero)
     Verdict "F: two 'a reopened close leaves the archive'" ((WaitCount $log $reopened 2 15) -and (Count $log $reopened) -eq 2)
@@ -482,7 +487,7 @@ try {
     $e = @(Archive); Show $e
     Verdict "G: the file: 2 window entries" ($e.Count -eq 2 -and @($e | Where-Object { $_.reason -eq 'window' }).Count -eq 2)
     $n = Count $log $archived; $raw = Raw
-    "      G: " + (ClickTab "E14d1 one") + ", Ctrl+Shift+W (the last window) " + [Input]::Keys((Pid1), $true, 0x57)
+    "      G: " + (ClickTab (PageTab "one")) + ", Ctrl+Shift+W (the last window) " + [Input]::Keys((Pid1), $true, 0x57)
     Verdict "G: '$kept'" (WaitLog $log $kept 15)
     Verdict "G: the browser exited with its last window" (Exited)
     Verdict "G: nothing archived -- no new 'archived' line, the file unchanged" ((Count $log $archived) -eq $n -and (Raw) -eq $raw)

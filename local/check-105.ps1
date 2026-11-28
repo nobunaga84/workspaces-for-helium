@@ -9,8 +9,8 @@ param([ValidateSet("Default", "Dcheck")][Alias("OutDir")][string]$Build = "Defau
 #   pwsh -NoProfile -File local\check-105.ps1 [-Build Dcheck] [-BinDir <dir>] [-IdleMinutes 0] [-Rows C1,D1]
 #   red: the build before 105 (out\Default before the build, 104 on top): ... -Tag p105-red
 #   each row first makes the window hold Work's Today tabs only: h105 opened in Home and every other page closed,
-#   Work entered (the switch spawns its New Tab), h105 closed, then the row's two pages opened in Work
-#   C1 R2-1  Shift+Alt+K (Clear Today): all 3 closed, "a New Tab opened first", one tab inserted, stamped Work; the
+#   Work entered (its New Tab a stand-in since patch 117: it closes when the pages open), h105 closed, then the row's two pages opened in Work
+#   C1 R2-1  Shift+Alt+K (Clear Today): both closed, "a New Tab opened first", one tab inserted, stamped Work; the
 #            browser still running, Work still on screen, drawing one tab (the old: the window closed, the browser exited)
 #   C2 R2-1  the Work chip's "Close all tabs": the same
 #   D1       the Work chip's "Delete workspace" still behaves: the switch to Home spawns Home's New Tab first, so no
@@ -164,7 +164,7 @@ function Quit {
 }
 # A fresh profile and launch for `row`, then the window made to hold Work's Today tabs only: h105 opened in Home and
 # every other page closed (the window is never empty), Work entered (the switch spawns its New Tab), h105 closed, then
-# `names` opened in Work. Whether that held: the pages DevTools lists = Work's drawn Today = `names` + its New Tab.
+# `names` opened in Work. Whether that held: the pages DevTools lists = Work's drawn Today = `names` (the switch's stand-in New Tab closed itself when they opened: patch 117, w8b suite 11-29).
 function WorkOnly([string]$row, [string[]]$names) {
     $prof = "$ws\testprofile-$Tag-$row$suffix"
     NewProfile $prof
@@ -180,8 +180,8 @@ function WorkOnly([string]$row, [string[]]$names) {
     $open = @(Targets).Count
     $drawn = @(Today (Nodes $script:main))
     [pscustomobject]@{
-        ok   = $h -and $w -and $g -and $open -eq $names.Count + 1 -and $drawn.Count -eq $open
-        said = "Home $h, Work $w, h105 gone $g; $open page(s) open, Work draws [$(Names $drawn)] (want $($names.Count + 1) both)"
+        ok   = $h -and $w -and $g -and $open -eq $names.Count -and $drawn.Count -eq $open
+        said = "Home $h, Work $w, h105 gone $g; $open page(s) open, Work draws [$(Names $drawn)] (want $($names.Count) both)"
     }
 }
 # After a close of every tab of the window: what is left, read from the log since the counts `c` and the screen.
@@ -206,7 +206,7 @@ function Said($l) {
 }
 # C1 and C2: the window kept, one tab stamped Work, Work still on screen drawing it.
 function KeptOk($l) {
-    $l.alive -and $l.closing.Count -and $l.closing[1] -eq "3" -and $l.closing[2] -eq $work -and $l.kept -eq 1 -and
+    $l.alive -and $l.closing.Count -and $l.closing[1] -eq "2" -and $l.closing[2] -eq $work -and $l.kept -eq 1 -and
         "$($l.stamps)" -eq $work -and -not $l.switches.Count -and $l.drawn.Count -eq 1 -and $l.gone
 }
 function Row([string]$row, [scriptblock]$body) {
@@ -239,7 +239,7 @@ try {
         $p = [uint32]$script:bpid
         $k = "$([E18Input]::KeyDown($p, 0x10)) $([E18Input]::KeyDown($p, 0x12)) $([E18Input]::Tap($p, 0x4B)) $([E18Input]::KeyUp($p, 0x12)) $([E18Input]::KeyUp($p, 0x10))"
         $l = Left $c @("c105a", "c105b")
-        Verdict "C1 R2-1 $($s.said); Shift+Alt+K ($f; $k): $(Said $l) (want running, 3 of Work's closed, the line x1, one inserted for Work, no switch, one tab drawn)" (
+        Verdict "C1 R2-1 $($s.said); Shift+Alt+K ($f; $k): $(Said $l) (want running, 2 of Work's closed, the line x1, one inserted for Work, no switch, one tab drawn)" (
             $s.ok -and (KeptOk $l))
     }
     Row "C2" {
@@ -256,8 +256,8 @@ try {
         $r = WorkMenu '^Delete workspace$'
         $l = Left $c @("d105a", "d105b")
         $del = @(After $deleting $d)
-        Verdict "D1 $($s.said); Delete workspace ($r): deleting [$($del -join ', ')]; $(Said $l) (want running, Work deleted, 3 closed, no 'a New Tab opened first', one inserted for Home, a switch to Home, one tab drawn)" (
-            $s.ok -and $l.alive -and "$del" -eq $work -and $l.closing.Count -and $l.closing[1] -eq "3" -and $l.kept -eq 0 -and
+        Verdict "D1 $($s.said); Delete workspace ($r): deleting [$($del -join ', ')]; $(Said $l) (want running, Work deleted, 2 closed, no 'a New Tab opened first', one inserted for Home, a switch to Home, one tab drawn)" (
+            $s.ok -and $l.alive -and "$del" -eq $work -and $l.closing.Count -and $l.closing[1] -eq "2" -and $l.kept -eq 0 -and
             "$($l.stamps)" -eq "default" -and "$($l.switches)" -eq "default" -and $l.drawn.Count -eq 1 -and $l.gone)
     }
 } catch {

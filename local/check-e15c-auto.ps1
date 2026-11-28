@@ -40,6 +40,15 @@ function Close {
     if ((Pids).Count) { "      (force-stopped: a throwaway profile)"; Pids | ForEach-Object { Stop-Process -Id $_ -Force }; Start-Sleep 2 }
 }
 function Markers([string]$log) { @(Select-String -Path $log -CaseSensitive -Pattern 'Check failed|FATAL|ReentrancyCheck|NOTREACHED|dangling').Count }
+# Wish 8 (patch 116): a restart opens on a stand-in New Tab that closes itself once it is left untouched. A list taken
+# before that close names it, the list after does not: `list` loses one "New Tab" when the log's close line came after
+# `closedBefore` was counted. What a row grades is unchanged (w8 suite, 11-27: A's "same tabs" failed on it).
+function StandInClosed([string]$log) { @(Select-String -Path $log -Pattern 'restart: the untouched stand-in New Tab closed').Count }
+function WithoutStandIn($list, [string]$log, [int]$closedBefore) {
+    $l = [System.Collections.Generic.List[string]]::new(); foreach ($x in @($list) -ne $null) { $l.Add($x) }
+    if ((StandInClosed $log) -gt $closedBefore) { [void]$l.Remove('New Tab') }
+    $l.ToArray()
+}
 
 if (Get-Process chrome -EA SilentlyContinue | Where-Object Path -like '*Helium-workspace*') { "ABORT: a fork browser is running"; exit 1 }
 if (Test-Path $prof) { Remove-Item -LiteralPath $prof -Recurse -Force }
@@ -54,14 +63,15 @@ Start-Sleep 3
 $rows = ShownRows
 "      rows: $($rows -join ', ')"
 Verdict "A: the accessibility tree has the 6 rows" ($rows.Count -eq 6)
-$before = ShownTabs
+$before = ShownTabs; $closed0 = StandInClosed $logA
 "      list before: $($before -join ', ')"
 Press "Example A"
 Verdict "A: pressing 'Example A' opened its item" (WaitLog $logA "pins: opened item 'a0'$" 10)
 Verdict "A: the section counts 1 open page" (WaitLog $logA "pins: 1 item page\(s\) open in this window" 10)
 Start-Sleep 4
 $after = ShownTabs
-"      list after:  $($after -join ', ')"
+$before = @(WithoutStandIn $before $logA $closed0)
+"      list after:  $($after -join ', ') (before, the stand-in's close counted: $($before -join ', '))"
 Verdict "A: the item's page is NOT drawn in the list (same tabs as before)" ((Compare-Object $before $after | Measure-Object).Count -eq 0)
 Press "Example A"
 Start-Sleep 2

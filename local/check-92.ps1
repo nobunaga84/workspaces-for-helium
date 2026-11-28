@@ -19,7 +19,7 @@ param([ValidateSet("Default", "Dcheck")][Alias("OutDir")][string]$Build = "Defau
 #          into an empty workspace spawns, M1's moved tab), anchored from its menu (Anchor > Anchor to this page); Ctrl+W: "close of an
 #          anchored tab diverted" and the anchor put to sleep (or kept live), w92 still in the list beside the New Tab
 #          the close spawned (the old compare took the New Tab for the anchor, and Chromium closed it)
-#   K1 #5  Canary: k92a, k92b (anchored), k92c, and the New Tab the switch spawned; Shift+Alt+K (Clear Today):
+#   K1 #5  Canary: k92a, k92b (anchored), k92c (the switch's New Tab a stand-in that closed, patch 117); Shift+Alt+K (Clear Today):
 #          every Today tab but the anchor closed, "... 1 anchored kept", k92b still open; then k92d and the chip's
 #          "Close all tabs": the same, k92b still open
 #   U1 #3  Home: u92a, u92b, u92c; the middle one moved to Work (it stays between the other two in the strip); a click
@@ -345,8 +345,8 @@ try {
         $cn = Go "Canary" $canary
         foreach ($n in @("k92a", "k92b", "k92c")) { $null = NewTab $n }
         $a = Anchor "E18 k92b"
-        # Every Today tab here but the anchor closes -- the three pages and the New Tab the switch into an empty
-        # workspace spawned.
+        # Every Today tab here but the anchor closes -- the three pages. The New Tab the switch into an empty
+        # workspace spawns is a stand-in since patch 117 (wish 8b): it closed itself when k92a opened, so 3, not 4.
         $n1 = @(Today (Nodes $script:main)).Count
         $c = Count $closing
         $f = Front
@@ -363,7 +363,7 @@ try {
         $ok2 = WaitLog $closing ($c2 + 1) 10
         $g2 = @(Nth $closing $c2)
         $shut2 = Gone "k92d"; $kept2 = [bool](PageOf "k92b")
-        Verdict "K1 #5 Canary $cn; k92b anchored $($a.ok); Shift+Alt+K ($f; $k): $(if ($g1.Count) { "'$($g1[0])'" } else { 'no closing line' }) (want $($n1 - 1) closed = $n1 Today tabs less the anchor, Clear Today, 1 anchored kept); k92b open $kept1, k92a + k92c gone $shut1; Close all tabs ($r; $q): $(if ($g2.Count) { "'$($g2[0])'" } else { 'no closing line' }) (want $($n2 - 1) closed, 1 anchored kept); k92b open $kept2, k92d gone $shut2" ($cn -and $a.ok -and $n1 -ge 4 -and $ok1 -and [int]$g1[1] -eq $n1 - 1 -and $g1[2] -eq $canary -and $g1[3] -and $g1[4] -eq "1" -and $kept1 -and $shut1 -and $ok2 -and [int]$g2[1] -eq $n2 - 1 -and -not $g2[3] -and $g2[4] -eq "1" -and $kept2 -and $shut2)
+        Verdict "K1 #5 Canary $cn; k92b anchored $($a.ok); Shift+Alt+K ($f; $k): $(if ($g1.Count) { "'$($g1[0])'" } else { 'no closing line' }) (want $($n1 - 1) closed = $n1 Today tabs less the anchor, Clear Today, 1 anchored kept); k92b open $kept1, k92a + k92c gone $shut1; Close all tabs ($r; $q): $(if ($g2.Count) { "'$($g2[0])'" } else { 'no closing line' }) (want $($n2 - 1) closed, 1 anchored kept); k92b open $kept2, k92d gone $shut2" ($cn -and $a.ok -and $n1 -ge 3 -and $ok1 -and [int]$g1[1] -eq $n1 - 1 -and $g1[2] -eq $canary -and $g1[3] -and $g1[4] -eq "1" -and $kept1 -and $shut1 -and $ok2 -and [int]$g2[1] -eq $n2 - 1 -and -not $g2[3] -and $g2[4] -eq "1" -and $kept2 -and $shut2)
     }
     Row "U1" {
         $h = Go "Home" "default"

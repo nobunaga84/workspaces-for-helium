@@ -510,6 +510,9 @@ try {
     Row "R1" {
         $went = Go "Work" $work
         $first = Until { FirstToday } '^E18 c20target|/c20target\.html'
+        # Wish 8 (patch 116): a restart loads no page, the tab in front at the close too -- woken here as a click on
+        # it would (before 116 it came back loaded; w8 suite, 11-27: "its page not open").
+        Show (PageOf "c20target")
         $t = WaitPage "c20target"
         $h = if ($t) { Evaluate $t.webSocketDebuggerUrl "history.length" }
         Verdict "R1 after the restart, Work ($went): its first Today tab '$first' (want E18 c20target); its page $(if ($t) { "'$($t.url)'" } else { 'not open' }) (want c20target.html#pushed), history.length $h (want 2)" ($first -match '^E18 c20target|/c20target\.html' -and $t -and $t.url -match '/c20target\.html#pushed$' -and "$h" -eq "2")

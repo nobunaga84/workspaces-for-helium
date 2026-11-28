@@ -288,6 +288,13 @@ try {
     "      list: " + ($tabs0 -join ', ')
     Verdict "setup: the eight pages are Today tabs of Work" (@($tabs0 -match '^E15d3 ').Count -eq 8)
     Verdict "setup: Work's saved rows are the smoke profile's" (((SavedWork) -join ' | ') -eq 'https://example.com/ | [Smoke folder: https://en.wikipedia.org/ https://github.com/] | [Closed folder: https://hidden.example/] | https://www.iana.org/')
+    # Wish 8b (patch 117): the New Tab the switch into an empty Work spawned is a stand-in now, closed when the pages
+    # opened (w8b suite, 11-29: N, X and D failed on it); N and X need a New Tab page in the list, so the list's own
+    # "+ New Tab" opens one -- a normal tab, never a stand-in.
+    $null = Press "New Tab" 0x2B
+    $t = Get-Date
+    while (((Get-Date) - $t).TotalSeconds -lt 10 -and -not ((ShownTabs) -contains "New Tab")) { Start-Sleep 1 }
+    Verdict "setup: a New Tab page in the list" ((ShownTabs) -contains "New Tab")
     $script:win = Hwnd
     [Input]::Topmost($script:win, $true)
 
