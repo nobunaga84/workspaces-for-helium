@@ -21,4 +21,9 @@ v8_symbol_level=0
 #   module interface unit
 # Official builds never hit this because PCH is off there. Turn PCH off explicitly.
 enable_precompiled_headers=false
+# Helium 0.22.6.1 (R11) dropped dcheck_always_on=false from flags.windows.gn. Chromium's
+# default is ON for every non-official build (build/config/dcheck_always_on.gni), and
+# this is a non-official build -- the one the installer packs. Keep it a release build;
+# the Dcheck block sets it back to true after this line (the last assignment wins).
+dcheck_always_on=false
 

@@ -21,5 +21,13 @@ foreach ($d in @("Default", "Dcheck")) {
   $stub = @(Select-String -Path "$src\out\$d\*.ninja" -SimpleMatch "WindowsApps" -List).Count
   Write-Host "out\$d : gn gen ok, WindowsApps references in *.ninja = $stub"
   if ($stub -ne 0) { Write-Host "FAIL: python3 store stub leaked into out\$d (5.5)" -ForegroundColor Red; exit 1 }
+  # R11: read the value gn resolved, not the text -- a default can change under an args.gn that no longer names it
+  # (0.22.6.1 dropped dcheck_always_on=false, and Chromium's default for a non-official build is true).
+  $want = if ($d -eq "Dcheck") { "true" } else { "false" }
+  $got = (cmd /c "call `"$vcvars`" >nul && set DEPOT_TOOLS_WIN_TOOLCHAIN=0 && cd /d `"$src`" && buildtools\win\gn.exe args out\$d --list=dcheck_always_on --short 2>&1") -join " "
+  $gnExit = $LASTEXITCODE
+  Write-Host "out\$d : $got"
+  if ($gnExit -ne 0) { Write-Host "FAIL: gn args out\$d exit $gnExit (its error is on the line above)" -ForegroundColor Red; exit 1 }
+  if ($got -notmatch "dcheck_always_on = $want\b") { Write-Host "FAIL: out\$d must resolve dcheck_always_on = $want" -ForegroundColor Red; exit 1 }
 }
 Write-Host "last lines of each args.gn:"; foreach ($d in @("Default", "Dcheck")) { "--- $d"; Get-Content "$src\out\$d\args.gn" | Select-String -Pattern '^(is_component_build|dcheck_always_on|symbol_level|use_siso|enable_precompiled_headers|chrome_pgo_phase)=' | ForEach-Object { "  $($_.Line)" } }

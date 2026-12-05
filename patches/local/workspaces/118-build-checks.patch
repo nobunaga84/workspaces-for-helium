@@ -1,0 +1,314 @@
+--- a/chrome/browser/ui/tabs/tab_strip_model_delegate.cc
++++ b/chrome/browser/ui/tabs/tab_strip_model_delegate.cc
+@@ -19,3 +19,45 @@ std::vector<tabs::TabHandle> TabStripMod
+     std::vector<tabs::TabHandle> tab_handles) {
+   return tab_handles;
+ }
++
++// Fork additions (Workspaces). Each default keeps stock behaviour; the header
++// says why. Out of line since R11 turned Chromium's style check on.
++bool TabStripModelDelegate::IsTabVisibleInActiveWorkspace(
++    const tabs::TabInterface* tab) const {
++  return true;
++}
++
++bool TabStripModelDelegate::IsTabCycleStop(
++    const tabs::TabInterface* tab) const {
++  return IsTabVisibleInActiveWorkspace(tab);
++}
++
++base::Time TabStripModelDelegate::GetTabLeftTime(
++    const tabs::TabInterface* tab) const {
++  return base::Time();
++}
++
++std::optional<int> TabStripModelDelegate::GetLastUsedTabIndex(
++    const gfx::Range& closing) const {
++  return std::nullopt;
++}
++
++bool TabStripModelDelegate::IsTabAnchored(
++    const tabs::TabInterface* tab) const {
++  return false;
++}
++
++bool TabStripModelDelegate::ResetAnchoredTabInsteadOfClosing(
++    tabs::TabInterface* tab,
++    const char* via) {
++  return false;
++}
++
++int TabStripModelDelegate::IndexForNewTab(bool from_link) const {
++  return -1;
++}
++
++bool TabStripModelDelegate::IsTabAtTopOfList(
++    const tabs::TabInterface* tab) const {
++  return false;
++}
+--- a/chrome/browser/ui/tabs/tab_strip_model_delegate.h
++++ b/chrome/browser/ui/tabs/tab_strip_model_delegate.h
+@@ -225,14 +225,12 @@ class TabStripModelDelegate {
+   // workspace-aware implementation in //chrome/browser/ui, which may depend on
+   // it freely.
+   //
+-  // Defined here rather than left pure so implementations that know nothing
++  // Not pure (the default is in the .cc) so implementations that know nothing
+   // about workspaces keep stock behaviour untouched, and so the default is the
+   // safe direction: showing a tab that could have been hidden is recoverable,
+   // hiding one the user cannot reach is not.
+   virtual bool IsTabVisibleInActiveWorkspace(
+-      const tabs::TabInterface* tab) const {
+-    return true;
+-  }
++      const tabs::TabInterface* tab) const;
+ 
+   // Whether Ctrl+Tab in the default (left-to-right) order may land on `tab`
+   // (C2). Not IsTabVisibleInActiveWorkspace: that one also says no to an open
+@@ -242,9 +240,7 @@ class TabStripModelDelegate {
+   // TabStripModel::SelectNextTab() / SelectPreviousTab() share this road
+   // (D5). The default keeps stock behaviour and the test delegate's. Fork
+   // addition (C2).
+-  virtual bool IsTabCycleStop(const tabs::TabInterface* tab) const {
+-    return IsTabVisibleInActiveWorkspace(tab);
+-  }
++  virtual bool IsTabCycleStop(const tabs::TabInterface* tab) const;
+ 
+   // When the user last LEFT `tab` -- another tab of its window became active
+   // -- or a null time when it never was (C2, D2). The MRU Ctrl+Tab order's
+@@ -252,9 +248,7 @@ class TabStripModelDelegate {
+   // time as its last-active time, so by that clock alone it outranks the page
+   // the user was reading a moment ago. Null by default: stock MRU order.
+   // Fork addition (C2).
+-  virtual base::Time GetTabLeftTime(const tabs::TabInterface* tab) const {
+-    return base::Time();
+-  }
++  virtual base::Time GetTabLeftTime(const tabs::TabInterface* tab) const;
+ 
+   // The tab a close of the active tab lands on instead of Chromium's opener /
+   // neighbour rule (C34): the index, BEFORE the removal, of the tab of the
+@@ -262,17 +256,13 @@ class TabStripModelDelegate {
+   // for Chromium's rule. nullopt by default: stock behaviour and the test
+   // delegate's. Fork addition (C34).
+   virtual std::optional<int> GetLastUsedTabIndex(
+-      const gfx::Range& closing) const {
+-    return std::nullopt;
+-  }
++      const gfx::Range& closing) const;
+ 
+   // Whether `tab` is an anchored tab of an enabled Workspaces window. The
+   // range closes ("Close other tabs", "Close tabs below/above") skip these the
+   // way they skip pinned tabs. Same delegate route, and the same default-false
+   // reasoning, as IsTabVisibleInActiveWorkspace above. Fork addition (E14a).
+-  virtual bool IsTabAnchored(const tabs::TabInterface* tab) const {
+-    return false;
+-  }
++  virtual bool IsTabAnchored(const tabs::TabInterface* tab) const;
+ 
+   // Closing ONE anchored tab puts it to sleep at its anchor instead. Returns
+   // true when the close was consumed and the caller must not close `tab`.
+@@ -280,20 +270,16 @@ class TabStripModelDelegate {
+   // input handler, never from an observer: the implementation may activate
+   // another tab (design 2.2). Fork addition (E14a).
+   virtual bool ResetAnchoredTabInsteadOfClosing(tabs::TabInterface* tab,
+-                                                const char* via) {
+-    return false;
+-  }
++                                                const char* via);
+ 
+   // Where a tab added with no index of its own goes -- a new tab, or with
+   // `from_link` a tab opened from a link on the active tab -- or -1 to leave it
+   // to TabStripModel's own rule. Same delegate route, and a default that keeps
+   // stock behaviour, as the three above. Fork addition (E15c.1).
+-  virtual int IndexForNewTab(bool from_link) const { return -1; }
++  virtual int IndexForNewTab(bool from_link) const;
+   // Whether `tab` sits where IndexForNewTab puts a new tab -- the question
+   // alone, for the rules that expect a new tab at the end. Fork (E15c.1).
+-  virtual bool IsTabAtTopOfList(const tabs::TabInterface* tab) const {
+-    return false;
+-  }
++  virtual bool IsTabAtTopOfList(const tabs::TabInterface* tab) const;
+ 
+   // Creates a split view with the active tab and the tabs at `indices`. If
+   // `indices` is empty, a new tab navigated to the split tab empty state page
+--- a/chrome/browser/ui/tabs/workspaces/arc_import_plan.cc
++++ b/chrome/browser/ui/tabs/workspaces/arc_import_plan.cc
+@@ -13,6 +13,7 @@
+ 
+ #include "base/files/file_util.h"
+ #include "base/json/json_reader.h"
++#include "base/memory/raw_ref.h"
+ #include "base/strings/string_util.h"
+ #include "base/strings/utf_string_conversion_utils.h"
+ #include "base/values.h"
+@@ -151,8 +152,8 @@ class Walker {
+   // The item with this id, the first time it is asked for. A second visit is
+   // a cycle or a shared child; either way the file is lying and it is skipped.
+   const base::DictValue* Visit(std::string_view id) {
+-    const auto found = items_.find(id);
+-    if (found == items_.end()) {
++    const auto found = items_->find(id);
++    if (found == items_->end()) {
+       return nullptr;
+     }
+     if (!visited_.insert(found->first).second) {
+@@ -310,7 +311,7 @@ class Walker {
+     return tab;
+   }
+ 
+-  const ItemIndex& items_;
++  const raw_ref<const ItemIndex> items_;
+   std::set<std::string_view> visited_;
+   std::vector<std::string> skipped_;
+ };
+--- a/chrome/browser/ui/tabs/workspaces/workspace_archive.h
++++ b/chrome/browser/ui/tabs/workspaces/workspace_archive.h
+@@ -5,6 +5,7 @@
+ #ifndef CHROME_BROWSER_UI_TABS_WORKSPACES_WORKSPACE_ARCHIVE_H_
+ #define CHROME_BROWSER_UI_TABS_WORKSPACES_WORKSPACE_ARCHIVE_H_
+ 
++#include <array>
+ #include <functional>
+ #include <optional>
+ #include <set>
+@@ -417,7 +418,7 @@ base::TimeDelta SweepInterval(base::Time
+ 
+ // The menu's choices, in hours -- the owner's: prime numbers -- above
+ // Custom...
+-inline constexpr int kSnoozeHours[] = {2, 3, 5, 7, 11};
++inline constexpr auto kSnoozeHours = std::to_array<int>({2, 3, 5, 7, 11});
+ // Custom...'s units, in its list's order.
+ enum class SnoozeUnit { kMinutes, kHours, kDays, kWeeks };
+ // The longest snooze Custom... takes.
+--- a/chrome/browser/ui/tabs/workspaces/workspace_service.h
++++ b/chrome/browser/ui/tabs/workspaces/workspace_service.h
+@@ -1101,21 +1101,17 @@ class WorkspaceService : public TabStrip
+   // restart's and each first visit's -- until it is left, closed or used.
+   std::vector<tabs::TabHandle> stand_in_tabs_;
+ 
++  // Next to last: it publishes `this` to the window, so every member above
++  // has to be initialised before it, and it is torn down right after the weak
++  // factory below, whose teardown does not reach the window.
++  ui::ScopedUnownedUserData<WorkspaceService> scoped_data_holder_;
++
+   // For EnsureActiveTabVisible(), which is posted and so can outlive the
+   // window that scheduled it -- closing the last tab of a window schedules the
+-  // repair and then destroys this service before it runs.
+-  //
+-  // Not last, which is where the Chromium style guide normally puts a weak
+-  // factory, because scoped_data_holder_ below has a stronger claim on the
+-  // slot and this one does not actually need it: the posted task is delivered
+-  // by the message loop, which cannot interleave with a destructor, so by the
+-  // time it runs every member here is gone and the WeakPtr is already null
+-  // whichever order they were declared in.
++  // repair and then destroys this service before it runs. Last, as Chromium's
++  // style check requires (on since R11): torn down first, so every WeakPtr is
++  // null before any other member goes.
+   base::WeakPtrFactory<WorkspaceService> weak_factory_{this};
+-
+-  // Must be last: it publishes `this` to the window, so everything else has to
+-  // be initialised before it, and it must be torn down first.
+-  ui::ScopedUnownedUserData<WorkspaceService> scoped_data_holder_;
+ };
+ 
+ }  // namespace workspaces
+--- a/chrome/browser/ui/tabs/workspaces/workspace_transfer.cc
++++ b/chrome/browser/ui/tabs/workspaces/workspace_transfer.cc
+@@ -5,6 +5,7 @@
+ #include "chrome/browser/ui/tabs/workspaces/workspace_transfer.h"
+ 
+ #include <algorithm>
++#include <array>
+ #include <iterator>
+ #include <map>
+ #include <set>
+@@ -463,8 +464,9 @@ std::string BuildPinsCsv(const base::Dic
+   std::string out = "\xEF\xBB\xBF";
+   out += "workspace,folder,kind,title,url,last_used\r\n";
+   for (const CsvRow& row : rows) {
+-    const std::string_view fields[] = {row.workspace, row.folder, row.kind,
+-                                       row.title,     row.url,    row.last_used};
++    const auto fields = std::to_array<std::string_view>(
++        {row.workspace, row.folder, row.kind, row.title, row.url,
++         row.last_used});
+     for (size_t i = 0; i < std::size(fields); ++i) {
+       if (i) {
+         out.push_back(',');
+--- a/chrome/browser/ui/views/tabs/vertical/workspace_archive_view.cc
++++ b/chrome/browser/ui/views/tabs/vertical/workspace_archive_view.cc
+@@ -5,6 +5,7 @@
+ #include "chrome/browser/ui/views/tabs/vertical/workspace_archive_view.h"
+ 
+ #include <algorithm>
++#include <array>
+ #include <iterator>
+ #include <map>
+ #include <memory>
+@@ -151,7 +152,7 @@ struct ClearRange {
+   // Its name in the log.
+   const char* log_name;
+ };
+-constexpr ClearRange kClearRanges[] = {
++constexpr auto kClearRanges = std::to_array<ClearRange>({
+     {IDS_SETTINGS_CLEAR_PERIOD_HOUR, IDS_HELIUM_ARCHIVE_CLEAR_HOUR_CONFIRM,
+      base::Hours(1), "last hour"},
+     {IDS_SETTINGS_CLEAR_PERIOD_24_HOURS, IDS_HELIUM_ARCHIVE_CLEAR_DAY_CONFIRM,
+@@ -160,7 +161,7 @@ constexpr ClearRange kClearRanges[] = {
+      base::Days(7), "last 7 days"},
+     {IDS_SETTINGS_CLEAR_PERIOD_EVERYTHING,
+      IDS_HELIUM_ARCHIVE_CLEAR_ALL_CONFIRM, base::TimeDelta(), "all time"},
+-};
++});
+ constexpr int kCommandClearFirst = 10;
+ 
+ // What a row says: the name the user gave the tab, else its title, else its
+--- a/chrome/browser/ui/views/tabs/vertical/workspace_edit_bubble_view.cc
++++ b/chrome/browser/ui/views/tabs/vertical/workspace_edit_bubble_view.cc
+@@ -7,6 +7,7 @@
+ #include <stddef.h>
+ 
+ #include <algorithm>
++#include <array>
+ #include <iterator>
+ #include <memory>
+ #include <optional>
+@@ -88,14 +89,14 @@ constexpr int kSectionSpacing = 8;
+ 
+ // Each preset's word, index for index with prefs::kWorkspaceSymbols. The
+ // first six are E11's emoji presets' words, kept for the same presets.
+-constexpr int kSymbolNames[] = {
++constexpr auto kSymbolNames = std::to_array<int>({
+     IDS_HELIUM_WORKSPACE_ICON_HOME,     IDS_HELIUM_WORKSPACE_ICON_WORK,
+     IDS_HELIUM_WORKSPACE_ICON_STUDY,    IDS_HELIUM_WORKSPACE_ICON_PLAY,
+     IDS_HELIUM_WORKSPACE_ICON_SHOPPING, IDS_HELIUM_WORKSPACE_ICON_MUSIC,
+     IDS_HELIUM_WORKSPACE_ICON_CODE,     IDS_HELIUM_WORKSPACE_ICON_TRAVEL,
+     IDS_HELIUM_WORKSPACE_ICON_FLIGHT,   IDS_HELIUM_WORKSPACE_ICON_LAUNCH,
+     IDS_HELIUM_WORKSPACE_ICON_STAR,     IDS_HELIUM_WORKSPACE_ICON_PETS,
+-};
++});
+ static_assert(std::size(kSymbolNames) == kWorkspaceSymbols.size());
+ 
+ // A heading over one of the bubble's parts, `top` px of extra room above it.
+--- a/chrome/browser/ui/views/tabs/vertical/workspace_quick_search_view.cc
++++ b/chrome/browser/ui/views/tabs/vertical/workspace_quick_search_view.cc
+@@ -127,12 +127,15 @@ constexpr int kDotGap = 6;
+ // is its group's index in the pool.
+ enum class ResultKind { kTab = 0, kPin = 1, kArchive = 2 };
+ constexpr size_t kGroupCount = 3;
+-constexpr int kGroupHeadings[kGroupCount] = {IDS_HELIUM_QUICK_SEARCH_TABS,
+-                                             IDS_HELIUM_QUICK_SEARCH_PINNED,
+-                                             IDS_HELIUM_QUICK_SEARCH_ARCHIVED};
++constexpr auto kGroupHeadings = std::to_array<int>(
++    {IDS_HELIUM_QUICK_SEARCH_TABS, IDS_HELIUM_QUICK_SEARCH_PINNED,
++     IDS_HELIUM_QUICK_SEARCH_ARCHIVED});
+ // The log's words for what was opened.
+-constexpr const char* kOpenedNames[kGroupCount] = {"a tab", "a pinned page",
+-                                                   "an archived tab"};
++constexpr auto kOpenedNames =
++    std::to_array<const char*>({"a tab", "a pinned page", "an archived tab"});
++// One of each per group: a short list would not compile, never pad with 0.
++static_assert(kGroupHeadings.size() == kGroupCount);
++static_assert(kOpenedNames.size() == kGroupCount);
+ 
+ // C2's clock (c2-progress.md D2), as a key that sorts: a tab the user LEFT
+ // (WorkspaceTabData::left_at) above one never left since the start, each by

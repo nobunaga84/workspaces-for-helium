@@ -15,8 +15,8 @@
 +#include "chrome/browser/ui/tabs/workspaces/workspace_tab_data.h"
  #include "chrome/browser/ui/web_applications/app_browser_controller.h"
  #include "chrome/browser/ui/web_applications/web_app_browser_controller.h"
- #include "chrome/common/webui_url_constants.h"
-@@ -138,6 +140,15 @@ std::u16string TabUIHelper::GetTitle() c
+ #include "chrome/common/pref_names.h"
+@@ -149,6 +151,15 @@ std::u16string TabUIHelper::GetTitle() c
      }
    }
  
@@ -400,7 +400,7 @@
  #include "chrome/browser/ui/tabs/workspaces/workspace_service.h"
  #include "chrome/browser/ui/ui_features.h"
  #include "chrome/browser/ui/views/frame/browser_frame_view.h"
-@@ -559,6 +560,14 @@ void TabStripCollectionController::Execu
+@@ -562,6 +563,14 @@ void TabStripCollectionController::Execu
      tabs::TabInterface* tab,
      TabStripModel::ContextMenuCommand command_id,
      int event_flags) {
