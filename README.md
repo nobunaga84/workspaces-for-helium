@@ -255,9 +255,10 @@ I read every report, but I fix what I can, when I can (see below).
   them on, a workspace can use one of Helium's four containers (above); Helium has no page yet to add,
   rename or remove containers. History is still shared. For fully separate profiles, use a second
   browser profile (each profile has its own workspaces).
-- Container tabs: a New Tab opened in another container than its workspace's reads "No container · New
-  Tab"; in a split view, the two halves' rows can cut the container's name
-  short.
+- Container tabs: in a workspace with a container, a New Tab page reads "No container · New Tab" until
+  you open a site in it (a New Tab page is a browser page, and those stay outside containers); the site
+  then opens in the workspace's container. In a split view, the two halves' rows can cut the container's
+  name short.
 - No sync: your workspaces stay on this PC. **Export workspaces...** and **Import workspaces...** move them.
 - An open tab lives in one window. Arc shows the same tab in every window; here each window has its own
   open tabs.
