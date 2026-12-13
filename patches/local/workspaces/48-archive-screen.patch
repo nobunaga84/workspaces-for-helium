@@ -477,23 +477,23 @@
    // delegate's CreateHistoricalTab, INSIDE TabStripModel's close: it reads the
 --- a/chrome/browser/ui/views/tabs/vertical/BUILD.gn
 +++ b/chrome/browser/ui/views/tabs/vertical/BUILD.gn
-@@ -16,6 +16,7 @@ source_set("vertical") {
-     "vertical_tab_strip_segmented_control.h",
+@@ -15,6 +15,7 @@ source_set("vertical") {
+     "vertical_tab_strip_scroll_bar.h",
      "vertical_tab_strip_top_container.h",
      "workspace_arc_importer.h",
 +    "workspace_archive_view.h",
      "workspace_pinned_section_view.h",
      "workspace_rail_view.h",
    ]
-@@ -55,6 +56,7 @@ source_set("impl") {
-     "vertical_tab_strip_segmented_control.cc",
+@@ -53,6 +54,7 @@ source_set("impl") {
+     "vertical_tab_strip_scroll_bar.cc",
      "vertical_tab_strip_top_container.cc",
      "workspace_arc_importer.cc",
 +    "workspace_archive_view.cc",
      "workspace_pinned_section_view.cc",
      "workspace_rail_view.cc",
    ]
-@@ -83,12 +85,19 @@ source_set("impl") {
+@@ -81,12 +83,19 @@ source_set("impl") {
      "//chrome/browser/ui/tabs/workspaces:arc_import",
      "//chrome/browser/ui/tabs/workspaces:prefs",
  

@@ -151,7 +151,7 @@
  }  // namespace workspaces
 --- a/chrome/browser/ui/views/tabs/common/BUILD.gn
 +++ b/chrome/browser/ui/views/tabs/common/BUILD.gn
-@@ -96,6 +96,13 @@ source_set("impl") {
+@@ -100,6 +100,13 @@ source_set("impl") {
      "vertical_tab_style_views.h",
    ]
  
@@ -165,25 +165,25 @@
    deps = [
      "//base:i18n",
      "//cc/paint",
-@@ -126,6 +133,7 @@ source_set("impl") {
+@@ -131,6 +138,7 @@ source_set("impl") {
      "//chrome/browser/ui/tabs:utils",
      "//chrome/browser/ui/tabs/organizer:impl",
      "//chrome/browser/ui/tabs/saved_tab_groups",
 +    "//chrome/browser/ui/tabs/workspaces",
      "//chrome/browser/ui/user_education",
      "//chrome/browser/ui/views:layout_provider",
-     "//chrome/browser/ui/views/frame",
+     "//chrome/browser/ui/views/animations",
 --- a/chrome/browser/ui/views/tabs/common/tab_strip_collection_controller.cc
 +++ b/chrome/browser/ui/views/tabs/common/tab_strip_collection_controller.cc
-@@ -30,6 +30,7 @@
+@@ -36,6 +36,7 @@
  #include "chrome/browser/ui/tabs/tab_strip_model.h"
  #include "chrome/browser/ui/tabs/tab_strip_model_delegate.h"
  #include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
 +#include "chrome/browser/ui/tabs/workspaces/workspace_service.h"
  #include "chrome/browser/ui/ui_features.h"
+ #include "chrome/browser/ui/views/animations/focus_mode_animations.h"
  #include "chrome/browser/ui/views/frame/browser_frame_view.h"
- #include "chrome/browser/ui/views/frame/browser_view.h"
-@@ -586,6 +587,16 @@ void TabStripCollectionController::OnTab
+@@ -640,6 +641,16 @@ void TabStripCollectionController::OnTab
    expand_on_hover_lock_.reset();
  }
  
@@ -202,7 +202,7 @@
      std::optional<tab_groups::TabGroupId> old_focused_group_id) {
 --- a/chrome/browser/ui/views/tabs/common/tab_strip_collection_controller.h
 +++ b/chrome/browser/ui/views/tabs/common/tab_strip_collection_controller.h
-@@ -131,6 +131,13 @@ class TabStripCollectionController : pub
+@@ -155,6 +155,13 @@ class TabStripCollectionController : pub
    // changed.
    void TabKeyboardFocusChangedTo(const tabs::TabInterface* tab);
  
@@ -255,7 +255,7 @@
      if (should_show) {
        num_children++;
      }
-@@ -82,7 +91,11 @@ UnpinnedTabContainerViewVerticalLayout::
+@@ -81,7 +90,11 @@ UnpinnedTabContainerViewVerticalLayout::
    const int horizontal_padding =
        GetLayoutConstant(LayoutConstant::kVerticalTabStripHorizontalPadding);
  
@@ -268,7 +268,7 @@
      int x =
          views::AsViewClass<TabGroupView>(child) &&
                  collapse_state != tabs::VerticalTabStripCollapseState::kExpanded
-@@ -110,6 +123,12 @@ UnpinnedTabContainerViewVerticalLayout::
+@@ -115,6 +128,12 @@ UnpinnedTabContainerViewVerticalLayout::
          UnpinnedTabContainerView().GetVisualDataForDraggedView(*child);
      bool should_show_child = IsChildVisibleInContainer(focused_group_id, child);
  

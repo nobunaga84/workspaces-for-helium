@@ -49,17 +49,17 @@
    std::vector<tabs::TabInterface*> SelectedMovableTabs() const;
 --- a/chrome/browser/ui/webui/tab_search/BUILD.gn
 +++ b/chrome/browser/ui/webui/tab_search/BUILD.gn
-@@ -49,6 +49,7 @@ source_set("tab_search") {
+@@ -56,6 +56,7 @@ source_set("tab_search") {
      "//chrome/browser/ui/navigator",
      "//chrome/browser/ui/tabs:tab_strip",
      "//chrome/browser/ui/tabs/alert:tab_alert",
 +    "//chrome/browser/ui/tabs/workspaces",
+     "//chrome/browser/ui/tabs/organizer",
      "//chrome/browser/ui/tabs/tab_strip_api",
      "//chrome/browser/ui/tabs/tab_strip_api/tab_strip_model_impl",
-     "//chrome/browser/ui/webui:favicon_source",
 --- a/chrome/browser/ui/webui/tab_search/tab_search_page_handler.cc
 +++ b/chrome/browser/ui/webui/tab_search/tab_search_page_handler.cc
-@@ -42,6 +42,7 @@
+@@ -44,6 +44,7 @@
  #include "chrome/browser/ui/tabs/tab_strip_api/tab_strip_service_feature.h"
  #include "chrome/browser/ui/tabs/tab_strip_model.h"
  #include "chrome/browser/ui/tabs/tab_strip_model_delegate.h"
@@ -67,7 +67,7 @@
  #include "chrome/browser/ui/ui_features.h"
  #include "chrome/browser/ui/webui/metrics_reporter/metrics_reporter.h"
  #include "chrome/browser/ui/webui/tab_search/tab_search.mojom.h"
-@@ -523,6 +524,15 @@ tab_search::mojom::ProfileDataPtr TabSea
+@@ -491,6 +492,15 @@ tab_search::mojom::ProfileDataPtr TabSea
          WalkContainer(get_tabs_result.value(), window.get(), profile_data.get(),
                        tab_dedup_keys, tab_group_ids);
  
@@ -83,23 +83,23 @@
          profile_data->windows.push_back(std::move(window));
  
          return true;
-@@ -550,6 +560,19 @@ void TabSearchPageHandler::WalkContainer
-         container->data->get_tab()->id.ToTabHandle();
-     if (handle) {
-       tabs::TabInterface* const tab_interface = handle->Get();
-+      // Helium Workspaces (E11): a tab its own window is hiding -- another
-+      // workspace's -- is not listed. Asked of the tab's window, not the
-+      // host window, because every window has its own active workspace.
-+      // With the feature off IsTabOnScreen is true for every tab, so classic
-+      // layout is untouched.
-+      workspaces::WorkspaceService* const workspace_service =
-+          tab_interface ? workspaces::WorkspaceService::From(
-+                              tab_interface->GetBrowserWindowInterface())
-+                        : nullptr;
-+      if (tab_interface && workspace_service &&
-+          !workspace_service->IsTabOnScreen(tab_interface)) {
-+        return;  // a tab container has no children to walk
-+      }
-       // A Tab can potentially be in a state where it has no committed
-       // entries during loading and thus has no title/URL. Skip any such
-       // pending tabs. These tabs will be added to the list later on once
+@@ -516,6 +526,19 @@ void TabSearchPageHandler::WalkContainer
+   if (container->data->is_tab()) {
+     tabs::TabInterface* const tab_interface =
+         container->data->get_tab().ToTabHandle().Get();
++    // Helium Workspaces (E11): a tab its own window is hiding -- another
++    // workspace's -- is not listed. Asked of the tab's window, not the
++    // host window, because every window has its own active workspace.
++    // With the feature off IsTabOnScreen is true for every tab, so classic
++    // layout is untouched.
++    workspaces::WorkspaceService* const workspace_service =
++        tab_interface ? workspaces::WorkspaceService::From(
++                            tab_interface->GetBrowserWindowInterface())
++                      : nullptr;
++    if (tab_interface && workspace_service &&
++        !workspace_service->IsTabOnScreen(tab_interface)) {
++      return;  // a tab container has no children to walk
++    }
+     // A Tab can potentially be in a state where it has no committed
+     // entries during loading and thus has no title/URL. Skip any such
+     // pending tabs. These tabs will be added to the list later on once

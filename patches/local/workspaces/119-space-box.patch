@@ -1,0 +1,620 @@
+--- a/chrome/browser/ui/navigator/BUILD.gn
++++ b/chrome/browser/ui/navigator/BUILD.gn
+@@ -104,6 +104,10 @@ source_set("impl") {
+       # question; the answer depends on the feature gate, so not the leaf.
+       "//chrome/browser/ui/tabs/workspaces",
+ 
++      # Wish 9: SpaceBox(), the box a new tab in the workspace on screen
++      # opens in. Below this target, never above it.
++      "//chrome/browser/ui/tabs/workspaces:containers",
++
+       # LogsAddresses(), for that rule's log line (R2-9).
+       "//chrome/browser/ui/tabs/workspaces:tab_data",
+       "//chrome/browser/ui/waap:window_creation",
+--- a/chrome/browser/ui/navigator/browser_navigator.cc
++++ b/chrome/browser/ui/navigator/browser_navigator.cc
+@@ -48,6 +48,7 @@
+ #include "chrome/browser/ui/tabs/tab_enums.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/tabs/tab_strip_user_gesture_details.h"
++#include "chrome/browser/ui/tabs/workspaces/workspace_containers.h"
+ #include "chrome/browser/ui/tabs/workspaces/workspace_service.h"
+ #include "chrome/browser/ui/tabs/workspaces/workspace_tab_data.h"
+ #include "chrome/browser/ui/toasts/api/toast_id.h"
+@@ -554,6 +555,35 @@ std::tuple<BrowserWindowInterface*, int>
+   }
+ }
+ 
++// Helium Workspaces, wish 9: whether a navigation that names no box of its
++// own opens in the box of the workspace on screen. Called only when
++// `params.storage_partition_config` is unset (a --container launch or a tab
++// keyed by a door has already chosen), with the disposition normalised.
++// Whatever this lets through and the workspace has a box for is created in
++// that box -- Helium's own inheritance (a link keeps its page's box) and its
++// "open new tabs in" setting see the field set and leave it.
++bool TakesSpaceBox(const NavigateParams& params) {
++  // A tab of its own in this window only: a new window, a popup or a page
++  // that replaces the one on screen is left as it is (step 1).
++  if (params.disposition != WindowOpenDisposition::kNewForegroundTab &&
++      params.disposition != WindowOpenDisposition::kNewBackgroundTab) {
++    return false;
++  }
++  // A page opened it -- a link, window.open: that page's box, which Helium
++  // keeps (CreateTargetContents), not the workspace's.
++  if (params.source_site_instance || params.opener) {
++    return false;
++  }
++  // A new window's first tab: new windows are not covered yet (step 1).
++  if (params.browser->GetTabStripModel()->empty()) {
++    return false;
++  }
++  // The New Tab page and web pages. Other chrome:// pages, file:, data: and
++  // the like stay outside any box: not shown to work in one.
++  return params.url == GURL(chrome::kChromeUINewTabURL) ||
++         params.url.SchemeIsHTTPOrHTTPS();
++}
++
+ // Fix disposition and other parameter values depending on prevailing
+ // conditions.
+ void NormalizeDisposition(NavigateParams* params) {
+@@ -604,6 +634,41 @@ void NormalizeDisposition(NavigateParams
+     }
+   }
+ 
++  // Helium Workspaces, wish 9: a tab the workspace on screen opens for itself
++  // starts in the workspace's box, if it has one. SpaceBox() gives nothing
++  // when the Containers feature is off, so then this changes nothing. The
++  // service lookup sits behind TakesSpaceBox() for the reason the block above
++  // gives.
++  if (!params->storage_partition_config && TakesSpaceBox(*params)) {
++    const workspaces::WorkspaceService* const workspace_service =
++        workspaces::WorkspaceService::From(params->browser);
++    if (workspace_service && workspace_service->IsEnabled()) {
++      // A bookmark or a link from another app that a site rule will move once
++      // it is inserted (WorkspaceService::SiteRuleGuidFor) takes the box of
++      // the workspace it moves to, not the one on screen.
++      std::string guid = workspace_service->active_guid();
++      if (ui::PageTransitionCoreTypeIs(params->transition,
++                                       ui::PAGE_TRANSITION_LINK) ||
++          ui::PageTransitionCoreTypeIs(params->transition,
++                                       ui::PAGE_TRANSITION_AUTO_BOOKMARK) ||
++          ui::PageTransitionCoreTypeIs(params->transition,
++                                       ui::PAGE_TRANSITION_AUTO_TOPLEVEL)) {
++        std::string ruled =
++            workspace_service->RuleWorkspaceForHost(params->url.host());
++        if (!ruled.empty()) {
++          guid = std::move(ruled);
++        }
++      }
++      params->storage_partition_config =
++          workspaces::SpaceBox(params->browser->GetProfile(), guid);
++      if (params->storage_partition_config) {
++        LOG(INFO) << "[workspaces] box: new tab opens in '"
++                  << params->storage_partition_config->partition_name()
++                  << "' (workspace '" << guid << "')";
++      }
++    }
++  }
++
+   switch (params->disposition) {
+     case ui::mojom::WindowOpenDisposition::kNewBackgroundTab:
+       // Disposition trumps add types. ADD_ACTIVE is a default, so we need to
+--- a/chrome/browser/ui/tabs/workspaces/BUILD.gn
++++ b/chrome/browser/ui/tabs/workspaces/BUILD.gn
+@@ -144,6 +144,30 @@ source_set("prefs") {
+   ]
+ }
+ 
++# Wish 9: a workspace's box (container) as a storage partition. Its own target
++# because //brave/browser/containers depends on //chrome/browser/ui/tabs, which
++# depends on ":workspaces": ":workspaces" stores the box id only and must never
++# depend on this. The navigator and the views depend on it, so it must never
++# depend on //chrome/browser/ui/navigator either.
++source_set("containers") {
++  sources = [
++    "workspace_containers.cc",
++    "workspace_containers.h",
++  ]
++
++  deps = [
++    ":prefs",
++    "//base",
++    "//brave/browser/containers",
++    "//brave/components/containers/core/browser",
++    "//brave/components/containers/core/common",
++    "//brave/components/containers/core/mojom",
++    "//chrome/browser/profiles:profile",
++    "//components/sessions",
++    "//content/public/browser",
++  ]
++}
++
+ # The toolbar's buttons in the user's order, either side of the address bar
+ # (wish 6): the rules the Customize Chrome side panel's Toolbar list and the
+ # toolbar itself share. //base only, so tested whole in workspaces_unittests;
+--- /dev/null
++++ b/chrome/browser/ui/tabs/workspaces/workspace_containers.cc
+@@ -0,0 +1,73 @@
++// Copyright 2026 The Helium Authors
++// You can use, redistribute, and/or modify this source code under
++// the terms of the GPL-3.0 license that can be found in the LICENSE file.
++
++#include "chrome/browser/ui/tabs/workspaces/workspace_containers.h"
++
++#include "base/feature_list.h"
++#include "base/logging.h"
++#include "brave/browser/containers/container_specifier_utils.h"
++#include "brave/browser/containers/containers_service_factory.h"
++#include "brave/components/containers/core/browser/container_specifier.h"
++#include "brave/components/containers/core/browser/containers_service.h"
++#include "brave/components/containers/core/common/features.h"
++#include "brave/components/containers/core/mojom/containers.mojom.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/tabs/workspaces/workspace_prefs.h"
++#include "components/sessions/core/serialized_navigation_entry.h"
++
++namespace workspaces {
++
++std::optional<content::StoragePartitionConfig> SpaceBox(Profile* profile,
++                                                        std::string_view guid) {
++  if (!profile || guid.empty()) {
++    return std::nullopt;
++  }
++  for (const prefs::WorkspaceEntry& entry :
++       prefs::GetWorkspaces(profile->GetPrefs())) {
++    if (entry.guid != guid) {
++      continue;
++    }
++    if (entry.container_id.empty()) {
++      return std::nullopt;
++    }
++    return containers::GetStoragePartitionConfigForContainerSpecifier(
++        profile, containers::ContainerId(entry.container_id));
++  }
++  return std::nullopt;
++}
++
++void KeyToSpaceBox(Profile* profile,
++                   std::string_view guid,
++                   sessions::SerializedNavigationEntry& navigation,
++                   std::string_view door) {
++  const std::optional<content::StoragePartitionConfig> box =
++      SpaceBox(profile, guid);
++  if (!box) {
++    return;
++  }
++  navigation.set_storage_partition_key(
++      {box->partition_domain(), box->partition_name()});
++  LOG(INFO) << "[workspaces] box: " << door << " opens in '"
++            << box->partition_name() << "' (workspace '" << guid << "')";
++}
++
++std::vector<BoxChoice> BoxChoices(Profile* profile) {
++  std::vector<BoxChoice> choices;
++  if (!profile ||
++      !base::FeatureList::IsEnabled(containers::features::kContainers)) {
++    return choices;
++  }
++  const containers::ContainersService* const service =
++      ContainersServiceFactory::GetForProfile(profile);
++  if (!service) {
++    return choices;
++  }
++  for (const containers::mojom::ContainerPtr& container :
++       service->GetContainers()) {
++    choices.push_back({container->id, container->name});
++  }
++  return choices;
++}
++
++}  // namespace workspaces
+--- /dev/null
++++ b/chrome/browser/ui/tabs/workspaces/workspace_containers.h
+@@ -0,0 +1,55 @@
++// Copyright 2026 The Helium Authors
++// You can use, redistribute, and/or modify this source code under
++// the terms of the GPL-3.0 license that can be found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_TABS_WORKSPACES_WORKSPACE_CONTAINERS_H_
++#define CHROME_BROWSER_UI_TABS_WORKSPACES_WORKSPACE_CONTAINERS_H_
++
++#include <optional>
++#include <string>
++#include <string_view>
++#include <vector>
++
++#include "content/public/browser/storage_partition_config.h"
++
++class Profile;
++
++namespace sessions {
++class SerializedNavigationEntry;
++}
++
++// Wish 9: a workspace names a container ("box"), and the tabs the workspace
++// opens itself start in it. The workspace list stores only the box's id; this
++// is the one place that turns it into a storage partition, so it is a target
++// of its own: //brave/browser/containers depends on //chrome/browser/ui/tabs,
++// which depends on :workspaces, so :workspaces must never depend on this.
++namespace workspaces {
++
++// The partition of the box workspace `guid` names. Nothing when the
++// Containers feature is off, the workspace has no box, or the id names no box
++// the profile knows (Helium resolves deleted boxes still in use, too).
++std::optional<content::StoragePartitionConfig> SpaceBox(Profile* profile,
++                                                        std::string_view guid);
++
++// Keys `navigation`, a tab about to be added with chrome::AddRestoredTab(), to
++// the box of workspace `guid`, so it opens there. `door` names the caller in
++// the log line. Leaves `navigation` alone when SpaceBox() gives nothing.
++void KeyToSpaceBox(Profile* profile,
++                   std::string_view guid,
++                   sessions::SerializedNavigationEntry& navigation,
++                   std::string_view door);
++
++// One box the Edit workspace bubble offers.
++struct BoxChoice {
++  std::string id;
++  std::string name;
++};
++
++// The boxes a workspace can name, in helium.containers.list order (the
++// owner's choice: Helium's list only, no "New box..."). Empty when the
++// Containers feature is off, so the bubble then shows no box row at all.
++std::vector<BoxChoice> BoxChoices(Profile* profile);
++
++}  // namespace workspaces
++
++#endif  // CHROME_BROWSER_UI_TABS_WORKSPACES_WORKSPACE_CONTAINERS_H_
+--- a/chrome/browser/ui/tabs/workspaces/workspace_prefs.cc
++++ b/chrome/browser/ui/tabs/workspaces/workspace_prefs.cc
+@@ -197,6 +197,9 @@ std::vector<WorkspaceEntry> ParseWorkspa
+     if (const std::string* const arc_space = entry->FindString(kArcSpaceKey)) {
+       entries.back().arc_space = *arc_space;
+     }
++    if (const std::string* const container = entry->FindString(kContainerKey)) {
++      entries.back().container_id = *container;
++    }
+   }
+ 
+   if (entries.empty()) {
+@@ -287,6 +290,19 @@ std::vector<WorkspaceEntry> SetWorkspace
+   return entries;
+ }
+ 
++std::vector<WorkspaceEntry> SetWorkspaceContainer(
++    std::vector<WorkspaceEntry> entries,
++    std::string_view guid,
++    std::string container_id) {
++  for (WorkspaceEntry& entry : entries) {
++    if (entry.guid == guid) {
++      entry.container_id = std::move(container_id);
++      break;
++    }
++  }
++  return entries;
++}
++
+ bool IsWorkspaceSymbol(std::string_view symbol) {
+   return std::ranges::find(kWorkspaceSymbols, symbol) !=
+          kWorkspaceSymbols.end();
+@@ -491,6 +507,9 @@ base::DictValue SerializeWorkspaces(
+     if (!entry.arc_space.empty()) {
+       item.Set(kArcSpaceKey, entry.arc_space);
+     }
++    if (!entry.container_id.empty()) {
++      item.Set(kContainerKey, entry.container_id);
++    }
+     list.Append(std::move(item));
+   }
+ 
+--- a/chrome/browser/ui/tabs/workspaces/workspace_prefs.h
++++ b/chrome/browser/ui/tabs/workspaces/workspace_prefs.h
+@@ -161,6 +161,9 @@ inline constexpr char kSitesKey[] = "sit
+ // The Arc space a workspace was imported from (C2): its id in Arc's file.
+ // Optional, as above.
+ inline constexpr char kArcSpaceKey[] = "arc_space";
++// Wish 9: the id of the container ("box") this workspace opens new tabs in
++// -- one of helium.containers.list -- or absent for none. Optional, as above.
++inline constexpr char kContainerKey[] = "container";
+ 
+ // A colour is a tab_groups::TabGroupColorId, 0-8 (grey, blue, red, yellow,
+ // green, pink, purple, cyan, orange), stored as a plain int: :prefs must not
+@@ -204,6 +207,9 @@ struct WorkspaceEntry {
+   // C2: the Arc space this workspace was imported from, or empty. Appended
+   // last, as above.
+   std::string arc_space;
++  // Wish 9: the box this workspace's new tabs open in, or empty for none.
++  // Appended last, as above.
++  std::string container_id;
+ };
+ 
+ void RegisterProfilePrefs(PrefRegistrySimple* registry);
+@@ -312,6 +318,11 @@ std::vector<WorkspaceEntry> SetWorkspace
+     std::vector<WorkspaceEntry> entries,
+     std::string_view guid,
+     std::string arc_space);
++// Wish 9: the same shape as SetWorkspaceIcon; empty clears the box.
++std::vector<WorkspaceEntry> SetWorkspaceContainer(
++    std::vector<WorkspaceEntry> entries,
++    std::string_view guid,
++    std::string container_id);
+ 
+ // C5: every workspace's sites as the rules WorkspaceForHost() takes, in list
+ // order.
+--- a/chrome/browser/ui/tabs/workspaces/workspace_prefs_unittest.cc
++++ b/chrome/browser/ui/tabs/workspaces/workspace_prefs_unittest.cc
+@@ -1062,6 +1062,29 @@ TEST(WorkspaceWriteTest, ArcSpaceRoundTr
+   EXPECT_EQ("", after[0].arc_space);
+ }
+ 
++// Wish 9: a space's box survives the round trip, is written only when set,
++// and an empty id clears it (the bubble's "None").
++TEST(WorkspaceWriteTest, ContainerRoundTripsAndIsWrittenOnlyWhenSet) {
++  std::vector<WorkspaceEntry> e = TwoWorkspaces();
++  e = SetWorkspaceContainer(std::move(e), "work", "box-1");
++  const base::DictValue dict = SerializeWorkspaces(e);
++  EXPECT_FALSE(
++      (*dict.FindList(kItemsKey))[0].GetDict().contains(kContainerKey));
++  const std::vector<WorkspaceEntry> after = ParseWorkspaces(dict);
++  ASSERT_EQ(2u, after.size());
++  EXPECT_EQ("box-1", after[1].container_id);
++  EXPECT_EQ("", after[0].container_id);
++
++  const std::vector<WorkspaceEntry> cleared =
++      ParseWorkspaces(SerializeWorkspaces(
++          SetWorkspaceContainer(after, "work", std::string())));
++  ASSERT_EQ(2u, cleared.size());
++  EXPECT_EQ("", cleared[1].container_id);
++  EXPECT_FALSE(
++      (*SerializeWorkspaces(cleared).FindList(kItemsKey))[1].GetDict().contains(
++          kContainerKey));
++}
++
+ TEST(WorkspacePrefsTest, AnImportFindsItsWorkspaceByArcSpaceNotTitle) {
+   std::vector<WorkspaceEntry> e = TwoWorkspaces();  // "work", titled Work
+   e = AddWorkspace(std::move(e), "job", "Job");
+--- a/chrome/browser/ui/tabs/workspaces/workspace_service.cc
++++ b/chrome/browser/ui/tabs/workspaces/workspace_service.cc
+@@ -684,6 +684,13 @@ void WorkspaceService::SetWorkspaceColor
+       prefs_, prefs::SetWorkspaceColor(GetWorkspaces(), guid, color));
+ }
+ 
++void WorkspaceService::SetWorkspaceContainer(std::string_view guid,
++                                             std::string container_id) {
++  prefs::WriteWorkspaces(prefs_,
++                         prefs::SetWorkspaceContainer(GetWorkspaces(), guid,
++                                                      std::move(container_id)));
++}
++
+ void WorkspaceService::SetWorkspaceSymbol(std::string_view guid,
+                                           const std::string& symbol) {
+   prefs::WriteWorkspaces(
+--- a/chrome/browser/ui/tabs/workspaces/workspace_service.h
++++ b/chrome/browser/ui/tabs/workspaces/workspace_service.h
+@@ -215,6 +215,9 @@ class WorkspaceService : public TabStrip
+   // outside those is ignored. Pref-only, like SetWorkspaceIcon() (E17a).
+   void SetWorkspaceColor(std::string_view guid, int color);
+   void SetWorkspaceSymbol(std::string_view guid, const std::string& symbol);
++  // Wish 9: the box (a helium.containers.list id) the workspace's new tabs
++  // open in; empty = none. Pref-only: tabs already open keep their box.
++  void SetWorkspaceContainer(std::string_view guid, std::string container_id);
+ 
+   // C5, links by rule. The site of `tab`'s page: SiteFromHost() of its last
+   // committed address, else its visible one; empty unless that is http or
+--- a/chrome/browser/ui/tabs/workspaces/workspaces_strings.grdp
++++ b/chrome/browser/ui/tabs/workspaces/workspaces_strings.grdp
+@@ -453,6 +453,12 @@
+   <message name="IDS_HELIUM_WORKSPACE_EDIT_NO_SITES" desc="Muted line under the Sites heading of the Edit workspace bubble when the workspace has no sites: says where they are added.">
+     None yet. Right-click a tab to always open its site here.
+   </message>
++  <message name="IDS_HELIUM_WORKSPACE_EDIT_CONTAINER" desc="Heading over the drop-down in the Edit workspace bubble that picks the container new tabs in this workspace open in. Shown only when containers are turned on.">
++    Container
++  </message>
++  <message name="IDS_HELIUM_WORKSPACE_EDIT_NO_CONTAINER" desc="First item of the Container drop-down in the Edit workspace bubble: new tabs in this workspace open in no container.">
++    None
++  </message>
+   <message name="IDS_HELIUM_WORKSPACE_EDIT_REMOVE_SITE" desc="Tooltip and accessible name of the small button beside a site in the Edit workspace bubble: links to the site stop always opening in this workspace. $1 is the site.">
+     Remove <ph name="SITE">$1<ex>github.com</ex></ph>
+   </message>
+--- a/chrome/browser/ui/views/tabs/vertical/BUILD.gn
++++ b/chrome/browser/ui/views/tabs/vertical/BUILD.gn
+@@ -133,6 +133,11 @@ source_set("impl") {
+     "//chrome/browser/favicon",
+     "//chrome/browser/sessions",
+     "//chrome/browser/ui/tabs/workspaces:archive",
++
++    # Wish 9: the box a pinned page, an Archive restore and an Arc import
++    # open in, and the edit bubble's Container drop-down. Its own target, so
++    # only this and the navigator reach Helium's containers code.
++    "//chrome/browser/ui/tabs/workspaces:containers",
+     "//chrome/browser/ui/tabs/workspaces:emoji",
+     "//chrome/browser/ui/tabs/workspaces:pins",
+     "//components/favicon/content",
+--- a/chrome/browser/ui/views/tabs/vertical/workspace_arc_importer.cc
++++ b/chrome/browser/ui/views/tabs/vertical/workspace_arc_importer.cc
+@@ -37,6 +37,7 @@
+ #include "chrome/browser/ui/status_bubble.h"
+ #include "chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_utils.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/browser/ui/tabs/workspaces/workspace_containers.h"
+ #include "chrome/browser/ui/tabs/workspaces/workspace_pins.h"
+ #include "chrome/browser/ui/tabs/workspaces/workspace_prefs.h"
+ #include "chrome/browser/ui/tabs/workspaces/workspace_service.h"
+@@ -133,6 +134,12 @@ content::WebContents* AddSleepingTab(Bro
+   if (!guid.empty()) {
+     extra_data[workspaces::kWorkspaceExtraDataKey] = guid;
+   }
++  // Wish 9: an import into a workspace that already has a box lands in it.
++  // A pinned (Favorites) tab stays as it is.
++  if (!pin) {
++    workspaces::KeyToSpaceBox(window->GetProfile(), guid, navigation,
++                              "Arc import");
++  }
+   if (!tab.custom_title.empty()) {
+     extra_data[workspaces::kCustomTitleExtraDataKey] = tab.custom_title;
+   }
+--- a/chrome/browser/ui/views/tabs/vertical/workspace_archive_view.cc
++++ b/chrome/browser/ui/views/tabs/vertical/workspace_archive_view.cc
+@@ -41,6 +41,7 @@
+ #include "chrome/browser/ui/color/chrome_color_id.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/tabs/workspaces/workspace_archive.h"
++#include "chrome/browser/ui/tabs/workspaces/workspace_containers.h"
+ #include "chrome/browser/ui/tabs/workspaces/workspace_prefs.h"
+ #include "chrome/browser/ui/tabs/workspaces/workspace_service.h"
+ #include "chrome/browser/ui/tabs/workspaces/workspace_session_data.h"
+@@ -1211,6 +1212,10 @@ content::WebContents* Reopen(BrowserWind
+   std::map<std::string, std::string> extra_data;
+   if (!favorite) {
+     extra_data[workspaces::kWorkspaceExtraDataKey] = guid;
++    // Wish 9: back in the workspace's box, if it has one. A Favorite stays
++    // as it is: the Archive does not yet remember a page's own box (step 3).
++    workspaces::KeyToSpaceBox(browser->GetProfile(), guid, navigation,
++                              "Archive");
+   }
+   if (!entry.custom_title.empty()) {
+     extra_data[workspaces::kCustomTitleExtraDataKey] = entry.custom_title;
+--- a/chrome/browser/ui/views/tabs/vertical/workspace_edit_bubble_view.cc
++++ b/chrome/browser/ui/views/tabs/vertical/workspace_edit_bubble_view.cc
+@@ -26,6 +26,7 @@
+ #include "cc/paint/paint_flags.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/tabs/workspaces/workspace_containers.h"
+ #include "chrome/browser/ui/tabs/workspaces/workspace_prefs.h"
+ #include "chrome/browser/ui/tabs/workspaces/workspace_service.h"
+ #include "chrome/browser/ui/views/tabs/vertical/workspace_rail_view.h"
+@@ -40,6 +41,7 @@
+ #include "ui/base/metadata/metadata_impl_macros.h"
+ #include "ui/base/models/dialog_model.h"
+ #include "ui/base/models/image_model.h"
++#include "ui/base/models/simple_combobox_model.h"
+ #include "ui/color/color_id.h"
+ #include "ui/color/color_provider.h"
+ #include "ui/events/event.h"
+@@ -57,6 +59,7 @@
+ #include "ui/views/controls/button/image_button.h"
+ #include "ui/views/controls/button/image_button_factory.h"
+ #include "ui/views/controls/button/md_text_button.h"
++#include "ui/views/controls/combobox/combobox.h"
+ #include "ui/views/controls/highlight_path_generator.h"
+ #include "ui/views/controls/label.h"
+ #include "ui/views/controls/textfield/textfield.h"
+@@ -376,6 +379,39 @@ WorkspaceEditBubbleView::WorkspaceEditBu
+                                view));
+           },
+           weak_factory_.GetWeakPtr()));
++
++  // Wish 9: the box new tabs in this workspace open in -- None or one of
++  // Helium's boxes (the owner's choice: its list only). No row at all when
++  // the Containers feature is off. Tabs already open keep their box.
++  std::vector<workspaces::BoxChoice> boxes =
++      workspaces::BoxChoices(browser_->GetProfile());
++  if (!boxes.empty()) {
++    AddHeading(this, IDS_HELIUM_WORKSPACE_EDIT_CONTAINER, kSectionSpacing);
++    std::vector<ui::SimpleComboboxModel::Item> items;
++    items.emplace_back(
++        l10n_util::GetStringUTF16(IDS_HELIUM_WORKSPACE_EDIT_NO_CONTAINER));
++    box_ids_.emplace_back();
++    // A box gone from the list but still named here shows blank, and stays
++    // until another is picked.
++    std::optional<size_t> selected;
++    if (entry.container_id.empty()) {
++      selected = 0;
++    }
++    for (workspaces::BoxChoice& box : boxes) {
++      if (box.id == entry.container_id) {
++        selected = box_ids_.size();
++      }
++      items.emplace_back(base::UTF8ToUTF16(box.name));
++      box_ids_.push_back(std::move(box.id));
++    }
++    box_picker_ = AddChildView(std::make_unique<views::Combobox>(
++        std::make_unique<ui::SimpleComboboxModel>(std::move(items))));
++    box_picker_->GetViewAccessibility().SetName(
++        l10n_util::GetStringUTF16(IDS_HELIUM_WORKSPACE_EDIT_CONTAINER));
++    box_picker_->SetSelectedIndex(selected);
++    box_picker_->SetCallback(base::BindRepeating(
++        &WorkspaceEditBubbleView::OnBoxPicked, base::Unretained(this)));
++  }
+ }
+ 
+ void WorkspaceEditBubbleView::ShowSites(const std::vector<std::string>& sites) {
+@@ -455,9 +491,22 @@ void WorkspaceEditBubbleView::OnThemeCha
+   UpdateChoices();
+ }
+ 
+-// Both writes below run inside a swatch's or a preset's own click, which is
+-// safe here and only here: the write rebuilds the rail's chips, and these
+-// buttons are this bubble's, which the rebuild never touches.
++// The three writes below run inside the Container drop-down's, a swatch's or a
++// preset's own event, which is safe here and only here: the write rebuilds the
++// rail's chips, and these controls are this bubble's, which the rebuild never
++// touches.
++void WorkspaceEditBubbleView::OnBoxPicked() {
++  const std::optional<size_t> index = box_picker_->GetSelectedIndex();
++  workspaces::WorkspaceService* const service =
++      workspaces::WorkspaceService::From(browser_);
++  if (!index || !service) {
++    return;
++  }
++  LOG(INFO) << "[workspaces] edit workspace: box -> '" << box_ids_[*index]
++            << "'";
++  service->SetWorkspaceContainer(guid_, box_ids_[*index]);
++}
++
+ void WorkspaceEditBubbleView::OnColorPressed(int color) {
+   workspaces::WorkspaceService* const service =
+       workspaces::WorkspaceService::From(browser_);
+--- a/chrome/browser/ui/views/tabs/vertical/workspace_edit_bubble_view.h
++++ b/chrome/browser/ui/views/tabs/vertical/workspace_edit_bubble_view.h
+@@ -27,6 +27,7 @@ class KeyEvent;
+ }  // namespace ui
+ 
+ namespace views {
++class Combobox;
+ class Label;
+ class Textfield;
+ }  // namespace views
+@@ -124,6 +125,8 @@ class WorkspaceEditBubbleView : public v
+   // the list as it is now, sized to fit.
+   void ShowSites(const std::vector<std::string>& sites);
+   void ShowCurrentSites();
++  // Wish 9: writes the box picked in the Container drop-down.
++  void OnBoxPicked();
+ 
+   // Paints the swatches and the presets in this theme's colours and marks
+   // the current colour and preset. Does nothing before there is a provider.
+@@ -156,6 +159,10 @@ class WorkspaceEditBubbleView : public v
+   raw_ptr<views::View> sites_ = nullptr;
+   raw_ptr<views::Label> no_sites_ = nullptr;
+   PrefChangeRegistrar sites_registrar_;
++  // Wish 9: the Container drop-down, null when the Containers feature is off,
++  // and its items' box ids, index for index ("" = None).
++  raw_ptr<views::Combobox> box_picker_ = nullptr;
++  std::vector<std::string> box_ids_;
+   base::WeakPtrFactory<WorkspaceEditBubbleView> weak_factory_{this};
+ };
+ 
+--- a/chrome/browser/ui/views/tabs/vertical/workspace_pinned_section_view.cc
++++ b/chrome/browser/ui/views/tabs/vertical/workspace_pinned_section_view.cc
+@@ -44,6 +44,7 @@
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
+ #include "chrome/browser/ui/tabs/workspaces/workspace_archive.h"
++#include "chrome/browser/ui/tabs/workspaces/workspace_containers.h"
+ #include "chrome/browser/ui/tabs/workspaces/workspace_emoji.h"
+ #include "chrome/browser/ui/tabs/workspaces/workspace_prefs.h"
+ #include "chrome/browser/ui/tabs/workspaces/workspace_service.h"
+@@ -3498,6 +3499,10 @@ void WorkspacePinnedSectionView::OpenIte
+   if (!guid.empty()) {
+     extra_data[workspaces::kWorkspaceExtraDataKey] = std::string(guid);
+   }
++  // Wish 9: in the workspace's box, if it has one. Favorites have no
++  // workspace, so they stay as they are.
++  workspaces::KeyToSpaceBox(browser->GetProfile(), guid, navigation,
++                            "pinned page");
+   // Appended: the session service re-records every tab after an insert point
+   // (E14c), and where a hidden tab sits does not matter. Unpin moves it from
+   // here, still linked, so the list does not scroll to it (E15d).

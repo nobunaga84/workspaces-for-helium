@@ -702,7 +702,7 @@
  // no row, no observer call, no file.
 --- a/chrome/browser/ui/views/tabs/common/tab_group_view.cc
 +++ b/chrome/browser/ui/views/tabs/common/tab_group_view.cc
-@@ -399,8 +399,9 @@ views::ScrollView* TabGroupView::GetScro
+@@ -521,8 +521,9 @@ views::ScrollView* TabGroupView::GetScro
    if (!collection_node_) {
      return nullptr;
    }
@@ -713,10 +713,10 @@
 +  return UnpinnedTabContainerView::NearestScrollView(*this);
  }
  
- void TabGroupView::UpdateTargetLayoutForDrag(
+ void TabGroupView::SnapViewsToTargetLayout(
 --- a/chrome/browser/ui/views/tabs/common/tab_strip_collection_controller.cc
 +++ b/chrome/browser/ui/views/tabs/common/tab_strip_collection_controller.cc
-@@ -19,6 +19,7 @@
+@@ -24,6 +24,7 @@
  #include "chrome/browser/ui/browser_commands.h"
  #include "chrome/browser/ui/browser_element_identifiers.h"
  #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
@@ -724,7 +724,7 @@
  #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
  #include "chrome/browser/ui/startup/startup_browser_creator.h"
  #include "chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_utils.h"
-@@ -47,6 +48,7 @@
+@@ -53,6 +54,7 @@
  #include "chrome/browser/ui/views/tabs/groups/tab_group_editor_bubble_view.h"
  #include "chrome/browser/ui/views/tabs/horizontal/horizontal_tab_closing_helper.h"
  #include "chrome/browser/ui/views/tabs/tab/tab_context_menu_controller.h"
@@ -732,7 +732,7 @@
  #include "chrome/grit/generated_resources.h"
  #include "components/tab_groups/tab_group_id.h"
  #include "components/tabs/public/tab_collection_types.h"
-@@ -621,6 +623,20 @@ TabStripCollectionController::RegisterWo
+@@ -674,6 +676,20 @@ TabStripCollectionController::RegisterWo
    return service->RegisterWorkspaceChangedCallback(std::move(callback));
  }
  
@@ -761,9 +761,9 @@
  
 +#include <memory>
  #include <optional>
+ #include <string_view>
  
- #include "base/auto_reset.h"
-@@ -148,6 +149,14 @@ class TabStripCollectionController : pub
+@@ -172,6 +173,14 @@ class TabStripCollectionController : pub
    base::CallbackListSubscription RegisterWorkspaceChangedCallback(
        base::RepeatingClosure callback);
  
@@ -780,18 +780,18 @@
        std::optional<tab_groups::TabGroupId> old_focused_group_id);
 --- a/chrome/browser/ui/views/tabs/common/tab_strip_view.cc
 +++ b/chrome/browser/ui/views/tabs/common/tab_strip_view.cc
-@@ -39,6 +39,7 @@
- #include "ui/compositor/layer.h"
+@@ -52,6 +52,7 @@
+ #include "ui/views/accessibility/view_accessibility.h"
  #include "ui/views/background.h"
  #include "ui/views/controls/scroll_view.h"
 +#include "ui/views/layout/box_layout_view.h"
  #include "ui/views/layout/layout_types.h"
  #include "ui/views/layout/proposed_layout.h"
  #include "ui/views/view.h"
-@@ -536,6 +537,21 @@ views::View* TabStripView::AddScrollView
-   if (auto* container =
-           views::AsViewClass<UnpinnedTabContainerView>(view.get())) {
-     unpinned_tabs_container_view_ = container;
+@@ -769,6 +770,21 @@ views::View* TabStripView::AddScrollView
+                   &TabStripView::SchedulePaintPinnedTrailingSeparator,
+                   base::Unretained(this)));
+     }
 +    // Helium Workspaces: the pinned section scrolls with today's tabs, above
 +    // them in this scroll view (E15b). A plain box around the two; everything
 +    // in this file that looks for the container walks up to contents().
@@ -812,7 +812,7 @@
    // `view` should only ever be UnpinnedTabContainerView or
 --- a/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.cc
 +++ b/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.cc
-@@ -339,8 +339,21 @@ views::ScrollView* UnpinnedTabContainerV
+@@ -549,8 +549,21 @@ views::ScrollView* UnpinnedTabContainerV
    if (!collection_node_) {
      return nullptr;
    }
@@ -835,12 +835,12 @@
 +  return nullptr;
  }
  
- void UnpinnedTabContainerView::UpdateTargetLayoutForDrag(
+ void UnpinnedTabContainerView::SnapViewsToTargetLayout(
 --- a/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.h
 +++ b/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.h
-@@ -81,6 +81,13 @@ class UnpinnedTabContainerView
-   // ignoring any active tab closing mode override.
-   int GetUnconstrainedPreferredWidth() const;
+@@ -100,6 +100,13 @@ class UnpinnedTabContainerView
+   // views::View:
+   void OnDidSchedulePaint(const gfx::Rect& rect) override;
  
 +  // Helium Workspaces (E15b): the nearest ScrollView above `view`, for this
 +  // container and the groups in it. The scroll view's contents is not this
@@ -854,8 +854,8 @@
    friend class UnpinnedTabContainerViewHorizontalLayout;
 --- a/chrome/browser/ui/views/tabs/vertical/BUILD.gn
 +++ b/chrome/browser/ui/views/tabs/vertical/BUILD.gn
-@@ -16,10 +16,16 @@ source_set("vertical") {
-     "vertical_tab_strip_segmented_control.h",
+@@ -15,10 +15,16 @@ source_set("vertical") {
+     "vertical_tab_strip_scroll_bar.h",
      "vertical_tab_strip_top_container.h",
      "workspace_arc_importer.h",
 +    "workspace_pinned_section_view.h",
@@ -872,15 +872,15 @@
  
    deps = [
      "//base",
-@@ -49,6 +55,7 @@ source_set("impl") {
-     "vertical_tab_strip_segmented_control.cc",
+@@ -47,6 +53,7 @@ source_set("impl") {
+     "vertical_tab_strip_scroll_bar.cc",
      "vertical_tab_strip_top_container.cc",
      "workspace_arc_importer.cc",
 +    "workspace_pinned_section_view.cc",
      "workspace_rail_view.cc",
    ]
  
-@@ -76,12 +83,22 @@ source_set("impl") {
+@@ -74,12 +81,22 @@ source_set("impl") {
      "//chrome/browser/ui/tabs/workspaces:arc_import",
      "//chrome/browser/ui/tabs/workspaces:prefs",
  

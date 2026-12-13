@@ -10,7 +10,7 @@
  
 --- a/components/history/core/browser/browsing_history_service.cc
 +++ b/components/history/core/browser/browsing_history_service.cc
-@@ -30,6 +30,7 @@
+@@ -35,6 +35,7 @@
  #include "components/history/core/browser/features.h"
  #include "components/history/core/browser/history_backend.h"
  #include "components/history/core/browser/history_types.h"
@@ -18,8 +18,8 @@
  #include "components/keyed_service/core/service_access_type.h"
  #include "components/strings/grit/components_strings.h"
  #include "components/sync/base/user_selectable_type.h"
-@@ -834,8 +835,7 @@ void BrowsingHistoryService::QueryComple
-   if (results.reached_beginning()) {
+@@ -905,8 +906,7 @@ void BrowsingHistoryService::QueryComple
+   if (!results.has_more_results()) {
      // Exhausted the local results; continue querying to get remote results.
      // Start querying at the point where local history ends.
 -    base::Time expiry_treshold =
@@ -28,7 +28,7 @@
      if (state->remote_end_time_for_continuation.is_null()) {
        state->remote_end_time_for_continuation = base::Time::Max();
      }
-@@ -930,7 +930,7 @@ void BrowsingHistoryService::RecordResul
+@@ -1057,7 +1057,7 @@ void BrowsingHistoryService::RecordResul
    // Count the number of local, remote, and combined entries, each split by
    // entries before vs after the local expiry threshold (90 days).
    const base::Time local_expiry_threshold =
@@ -39,7 +39,7 @@
    for (const HistoryEntry& entry : results) {
 --- a/components/history/core/browser/history_backend.cc
 +++ b/components/history/core/browser/history_backend.cc
-@@ -67,6 +67,7 @@
+@@ -68,6 +68,7 @@
  #include "components/history/core/browser/sync/history_sync_bridge.h"
  #include "components/history/core/browser/url_row.h"
  #include "components/history/core/browser/url_utils.h"
@@ -47,7 +47,7 @@
  #include "components/sync/base/features.h"
  #include "components/sync/base/report_unrecoverable_error.h"
  #include "components/sync/model/client_tag_based_data_type_processor.h"
-@@ -1397,7 +1398,7 @@ void HistoryBackend::InitImpl(
+@@ -1373,7 +1374,7 @@ void HistoryBackend::InitImpl(
  
    // Start expiring old stuff.
    if (!base::CommandLine::ForCurrentProcess()->HasSwitch("keep-old-history"))
@@ -66,7 +66,7 @@
  #include "components/sync/service/sync_service.h"
  #include "sql/init_status.h"
  #include "url/origin.h"
-@@ -213,7 +214,8 @@ class HistoryBackend : public base::RefC
+@@ -208,7 +209,8 @@ class HistoryBackend : public base::RefC
  
    // The number of days old a history entry can be before it is considered "old"
    // and is deleted.
@@ -86,70 +86,3 @@
      "pref_names.cc",
      "pref_names.h",
    ]
---- /dev/null
-+++ b/components/history/core/common/history_expiration.h
-@@ -0,0 +1,18 @@
-+// Copyright 2026 The Helium Authors
-+// You can use, redistribute, and/or modify this source code under
-+// the terms of the GPL-3.0 license that can be found in the LICENSE file.
-+
-+#ifndef COMPONENTS_HISTORY_CORE_COMMON_HISTORY_EXPIRATION_H_
-+#define COMPONENTS_HISTORY_CORE_COMMON_HISTORY_EXPIRATION_H_
-+
-+#include "base/time/time.h"
-+
-+namespace history {
-+
-+// Visits older than this are no longer retained locally or by private Sync
-+// backends.
-+inline constexpr base::TimeDelta kHistoryExpirationThreshold = base::Days(90);
-+
-+}  // namespace history
-+
-+#endif  // COMPONENTS_HISTORY_CORE_COMMON_HISTORY_EXPIRATION_H_
---- a/components/sync/engine/loopback_server/loopback_server_state_delta.cc
-+++ b/components/sync/engine/loopback_server/loopback_server_state_delta.cc
-@@ -146,6 +146,23 @@ LoopbackServerVaultState::LoopbackServer
- 
- LoopbackServerVaultState::~LoopbackServerVaultState() = default;
- 
-+void LoopbackServerVaultState::CollectGarbage(base::Time history_cutoff) {
-+  const int64_t cutoff_micros =
-+      history_cutoff.ToDeltaSinceWindowsEpoch().InMicroseconds();
-+  std::erase_if(server_.entities_, [&](const auto& entry) {
-+    const LoopbackServerEntity& entity = *entry.second;
-+    if (entity.GetDataType() != HISTORY || entity.IsDeleted()) {
-+      return false;
-+    }
-+    const std::optional<int64_t> visit_time = entity.GetHistoryVisitTime();
-+    if (visit_time && *visit_time >= cutoff_micros) {
-+      return false;
-+    }
-+    removed_entity_ids_.insert(entry.first);
-+    return true;
-+  });
-+}
-+
- bool LoopbackServerVaultState::HasChanges() const {
-   return RequiresSnapshot() || server_.version_ != written_version_ ||
-          !removed_entity_ids_.empty();
---- a/components/sync/engine/loopback_server/loopback_server_state_delta.h
-+++ b/components/sync/engine/loopback_server/loopback_server_state_delta.h
-@@ -12,6 +12,7 @@
- 
- #include "base/containers/span.h"
- #include "base/functional/function_ref.h"
-+#include "base/time/time.h"
- #include "components/sync/engine/loopback_server/loopback_server.h"
- 
- namespace syncer {
-@@ -41,6 +42,9 @@ class LoopbackServerVaultState {
-   LoopbackServer& server() { return server_; }
-   size_t entity_count() const { return server_.entities_.size(); }
- 
-+  // Removes history older than `history_cutoff`.
-+  void CollectGarbage(base::Time history_cutoff);
-+
-   // Whether the server changed since the last payload was read or written.
-   bool HasChanges() const;
-   // Whether the changes must be written as a snapshot.

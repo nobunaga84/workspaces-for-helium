@@ -284,14 +284,14 @@
    // window that scheduled it -- closing the last tab of a window schedules the
 --- a/chrome/browser/ui/views/tabs/common/BUILD.gn
 +++ b/chrome/browser/ui/views/tabs/common/BUILD.gn
-@@ -125,6 +125,7 @@ source_set("impl") {
+@@ -139,6 +139,7 @@ source_set("impl") {
      "//chrome/browser/ui/tabs/organizer:impl",
      "//chrome/browser/ui/tabs/saved_tab_groups",
      "//chrome/browser/ui/tabs/workspaces",
 +    "//chrome/browser/ui/tabs/workspaces:prefs",
      "//chrome/browser/ui/user_education",
      "//chrome/browser/ui/views:layout_provider",
-     "//chrome/browser/ui/views/frame",
+     "//chrome/browser/ui/views/animations",
 --- a/chrome/browser/ui/views/tabs/common/tab_view_vertical_layout.cc
 +++ b/chrome/browser/ui/views/tabs/common/tab_view_vertical_layout.cc
 @@ -8,7 +8,9 @@

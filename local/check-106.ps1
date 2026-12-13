@@ -5,7 +5,7 @@ param([ValidateSet("Default", "Dcheck")][Alias("OutDir")][string]$Build = "Defau
 # Work, Canary, Private, Unpin), one launch and one log per row. The rail's + and its items, the confirm's Replace are
 # pressed through MSAA (msaa-press.ps1); the Open box is filled by window messages (its File name box, then its OK);
 # the Work chip's menu is a REAL right-click (SendInput, guarded). It starts only when
-# <local-path>\Helium-workspace\e17-pc-free.ps1 says FREE. An Arc import pointed at \\192.0.2.1 (TEST-NET-1) reads for ~40 s
+# <local-path>\Helium-workspace\e17-pc-free.ps1 says FREE. An Arc import pointed at \\192.0.2.<row> (TEST-NET-1) reads for ~40 s
 # before Windows gives up (check-99's X5): the window in which one runs. The R2-16/R2-17 address rule itself is
 # workspace_transfer_unittest.cc's; this checks the browser around it.
 #   pwsh -NoProfile -File local\check-106.ps1 [-Build Dcheck] [-BinDir <dir>] [-IdleMinutes 0] [-Rows K1,A1]
@@ -41,7 +41,10 @@ $plus    = "New tab, workspace or search"
 $import  = "Import workspaces$dots"
 $export  = "Export workspaces$dots"
 $arc     = "Import from Arc$dots"
-$arcFile = "\\192.0.2.1\c106\StorableSidebar.json"
+# One unreachable host per row (A1 .1, A2 .2, E1 .3). R12 (12-12, Default): A2 on the same host as A1, 48 s after
+# A1's start, logged "no sidebar file" 4 ms after "reading" -- Windows answered at once (likely still holding
+# A1's failed reach of that host), no import ran, and A2 graded nothing (decided while it read: False).
+function ArcFile([int]$n) { "\\192.0.2.$n\c106\StorableSidebar.json" }
 # The lines graded, case-sensitively.
 $holds   = "\[workspaces\] import: the file holds [^\r\n]*"
 $refused  = "\[workspaces\] import: refused: ([^\r\n]*)"
@@ -273,7 +276,7 @@ try {
     Row "A1" {
         $prof = "$ws\testprofile-$Tag-A1$suffix"
         NewProfile $prof
-        Launch $prof "$ws\$Tag-A1$suffix-run.log" $arcFile
+        Launch $prof "$ws\$Tag-A1$suffix-run.log" (ArcFile 1)
         $idle = DeleteLine
         $m = MenuItem $script:main $arc
         $started = WaitLog $arcRead 1 15
@@ -287,7 +290,7 @@ try {
         $prof = "$ws\testprofile-$Tag-A2$suffix"
         NewProfile $prof
         $file = ImportFile $prof "a2" @((Item "a106p" "https://a106.example/p")) @((Entry "a106a" "https://a106.example/a"))
-        Launch $prof "$ws\$Tag-A2$suffix-run.log" $arcFile
+        Launch $prof "$ws\$Tag-A2$suffix-run.log" (ArcFile 2)
         # Window B: the running browser opens it for a second start with the same profile.
         Start-Process $exe -ArgumentList "--user-data-dir=$prof", "--new-window", "about:blank"
         $t0 = Get-Date
@@ -320,7 +323,7 @@ try {
         $out = "$files\e1-export.json"
         $null = New-Item -ItemType Directory -Force $files
         Remove-Item -LiteralPath $out -EA SilentlyContinue
-        Launch $prof "$ws\$Tag-E1$suffix-run.log" $arcFile
+        Launch $prof "$ws\$Tag-E1$suffix-run.log" (ArcFile 3)
         Start-Process $exe -ArgumentList "--user-data-dir=$prof", "--new-window", "about:blank"
         $t0 = Get-Date
         while (@([E18Input]::Windows([uint32]$script:bpid)).Count -lt 2 -and ((Get-Date) - $t0).TotalSeconds -lt 20 * $slow) { Start-Sleep -Milliseconds 400 }

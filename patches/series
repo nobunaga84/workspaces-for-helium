@@ -1,6 +1,3 @@
-upstream-fixes/wasm-interpreter-trustedcast-raw.patch
-upstream-fixes/wasm-interpreter-sharedfunctioninfo.patch
-upstream-fixes/crlset-compact-serials.patch
 upstream-fixes/missing-dependencies.patch
 
 inox-patchset/fix-building-without-safebrowsing.patch
@@ -29,7 +26,6 @@ ungoogled-chromium/disable-mei-preload.patch
 ungoogled-chromium/fix-building-without-safebrowsing.patch
 ungoogled-chromium/remove-unused-preferences-fields.patch
 ungoogled-chromium/block-requests.patch
-ungoogled-chromium/disable-privacy-sandbox.patch
 ungoogled-chromium/extensions-manifestv2.patch
 ungoogled-chromium/remove-f1-shortcut.patch
 ungoogled-chromium/move-js-optimizer-unfamiliar-sites.patch
@@ -96,12 +92,25 @@ ungoogled-chromium/add-credits.patch
 ungoogled-chromium/disable-ai-search-shortcuts.patch
 ungoogled-chromium/add-flag-to-hide-window-buttons.patch
 
+ungoogled-chromium/macos/fix-disabling-safebrowsing.patch
+
+ungoogled-chromium/windows/windows-disable-reorder-fix-linking.patch
+ungoogled-chromium/windows/windows-disable-win-build-output.patch
+ungoogled-chromium/windows/windows-disable-encryption.patch
+ungoogled-chromium/windows/windows-disable-machine-id.patch
+ungoogled-chromium/windows/windows-compile-mini-installer.patch
+ungoogled-chromium/windows/windows-disable-event-log.patch
+ungoogled-chromium/windows/windows-disable-rlz.patch
+ungoogled-chromium/windows/windows-fix-command-ids.patch
+ungoogled-chromium/windows/windows-disable-download-warning-prompt.patch
+ungoogled-chromium/windows/windows-fix-building-without-safebrowsing.patch
+ungoogled-chromium/windows/windows-fix-remove-unused-preferences-fields.patch
+ungoogled-chromium/windows/windows-fix-missing-includes.patch
+
 brave/chrome-importer-files.patch
 brave/custom-importer.patch
 brave/fix-component-content-settings-store.patch
 brave/tab-cycling-mru-impl.patch
-brave/containers/vendor.patch
-brave/containers/adapt-sources.patch
 brave/containers/core.patch
 brave/containers/sessions.patch
 brave/containers/command-line.patch
@@ -131,17 +140,12 @@ helium/core/search/fix-brave-name.patch
 helium/core/sync/engine-interface.patch
 helium/core/sync/service-backends.patch
 helium/core/sync/datatype-policy.patch
-helium/core/sync/vault-format.patch
-helium/core/sync/vault-encryption.patch
-helium/core/sync/vault-transport.patch
 helium/core/sync/loopback-server-in-memory.patch
 helium/core/sync/vault-store.patch
 helium/core/sync/history-expiration-threshold.patch
 helium/core/sync/vault-engine-backend.patch
-helium/core/sync/provider/host.patch
 helium/core/sync/provider/api.patch
 helium/core/sync/provider/manifest-handler.patch
-helium/core/sync/provider/service.patch
 helium/core/sync/provider/profile-prefs.patch
 helium/core/sync/provider/exclude-from-vault.patch
 helium/core/sync/disable-google-backed-sync-integrations.patch
@@ -181,6 +185,7 @@ helium/core/add-cache-encryption-flag.patch
 helium/core/exclude-irrelevant-flags.patch
 
 helium/core/disable-outdated-build-detector.patch
+helium/core/disable-depot-tools-telemetry.patch
 helium/core/remove-dead-toolbar-actions.patch
 helium/core/disable-reading-mode-omnibox-chip.patch
 helium/core/add-component-l10n-support.patch
@@ -191,6 +196,7 @@ helium/core/ublock-install-as-component.patch
 helium/core/ublock-reconfigure-defaults.patch
 helium/core/ublock-helium-services.patch
 helium/core/ublock-dns-uncloaking.patch
+helium/core/ublock-selector-tokens.patch
 helium/core/clean-omnibox-suggestions.patch
 helium/core/omnibox-suggestions.patch
 helium/core/increase-incognito-storage-quota.patch
@@ -202,10 +208,8 @@ helium/core/noise/hardware-concurrency.patch
 
 helium/core/network/disable-ech-flag.patch
 helium/core/network/global-privacy-control-pref.patch
-helium/core/network/quic-v2-flag.patch
 helium/core/network/split-clienthello.patch
 helium/core/network/dns-providers.patch
-helium/core/network/ignore-system-proxy-server-flag.patch
 
 helium/core/translate/provider-api.patch
 helium/core/translate/text-translator.patch
@@ -213,7 +217,9 @@ helium/core/translate/page-script.patch
 helium/core/translate/translate-manager.patch
 
 helium/core/reduce-accept-language-headers.patch
-helium/core/disable-ad-topics-and-etc.patch
+helium/core/disable-payment-apis.patch
+helium/core/disable-google-features.patch
+helium/core/remove-dead-web-apis.patch
 helium/core/infinite-tab-freezing.patch
 helium/core/disable-touch-ui.patch
 helium/core/open-new-tabs-next-to-active-tab-option.patch
@@ -225,7 +231,6 @@ helium/core/disable-ntp-footer.patch
 helium/core/tab-cycling-mru.patch
 helium/core/component-updates.patch
 helium/core/fixups-component-setup.patch
-helium/core/fixups-chrome-webstore-script.patch
 helium/core/hibernate-tab-context-menu.patch
 helium/core/disable-side-panel-flyover.patch
 helium/core/disable-actions-for-browser-commands.patch
@@ -244,6 +249,7 @@ helium/core/crash-reporter-privacy-tweaks.patch
 helium/core/crash-reporting-prefs.patch
 helium/core/remove-unused-ai-resources.patch
 helium/core/remove-experimental-webui.patch
+helium/core/disable-top-chrome-webui-preload.patch
 helium/core/rbe-nativelink-config.patch
 helium/core/disable-non-standard-auth-features.patch
 helium/core/use-system-python3.patch
@@ -260,10 +266,11 @@ helium/core/pins/sync-drags.patch
 helium/core/pins/hibernate-on-close.patch
 helium/core/pins/pinned-url.patch
 helium/core/pins/open-links-outside.patch
-helium/core/pins/migrate-legacy-pins.patch
 helium/core/pins/persistent-pins-pref.patch
 helium/core/clear-data-on-exit.patch
 helium/core/enable-crlset-compact-serials.patch
+helium/core/widevine-vmp.patch
+helium/core/drm-consent.patch
 
 helium/core/containers/flag.patch
 
@@ -295,6 +302,7 @@ helium/settings/sync-setup-contract.patch
 helium/settings/web-push-settings.patch
 helium/settings/ui-density-settings.patch
 helium/settings/simplify-side-panel-position.patch
+helium/settings/drm-settings.patch
 
 helium/ui/layout-constants.patch
 helium/ui/layout-provider.patch
@@ -320,9 +328,11 @@ helium/ui/app-menu-button.patch
 helium/ui/remove-reading-list-from-app-menu.patch
 helium/ui/remove-split-view-mini-toolbar.patch
 helium/ui/split-view.patch
-helium/ui/frame-radius-helper.patch
 helium/ui/multi-contents-view.patch
 helium/ui/rounded-frame-corners.patch
+helium/ui/rounded-frame-merge-scrollbars.patch
+helium/ui/rounded-frame-split-corner-quads.patch
+helium/ui/rounded-frame-complex-occluder.patch
 helium/ui/fix-layout-separators.patch
 helium/ui/multi-contents-drop-target.patch
 helium/ui/fix-customize-side-panel.patch
@@ -351,6 +361,7 @@ helium/ui/bookmarks-bar-padding.patch
 helium/ui/profile-picker-cleanup.patch
 helium/ui/disable-tab-group-editor-footer.patch
 helium/ui/profile-customization-cleanup.patch
+helium/ui/compact-profile-menu.patch
 helium/ui/bangs-ui.patch
 helium/ui/infobar.patch
 helium/ui/reduce-text-button-height.patch
@@ -363,7 +374,6 @@ helium/ui/enable-fluent-scrollbar.patch
 helium/ui/helium-color-scheme.patch
 helium/ui/improve-flags-webui.patch
 helium/ui/ublock-show-in-settings.patch
-helium/ui/licenses-in-credits.patch
 helium/ui/remove-autofill-link-to-password-manager.patch
 helium/ui/fix-caption-button-bounds.patch
 helium/ui/find-bar.patch
@@ -403,11 +413,58 @@ helium/ui/fix-fractional-scale-gap.patch
 helium/ui/page-zoom-indicator.patch
 helium/ui/add-more-zoom-presets.patch
 helium/ui/helium-noise-page-info.patch
+helium/ui/drm-page-info.patch
+helium/ui/drm-permission-prompt.patch
 helium/ui/show-tabs-from-non-account-backends.patch
 helium/ui/compact-debugger-warning.patch
 helium/ui/progress-bar.patch
 helium/ui/exclusive-access-bubble.patch
 helium/ui/hide-page-actions-flag.patch
+
+helium/macos/fix-rust-allocator-in-component-builds.patch
+helium/macos/move-macos-settings.patch
+helium/macos/change-keychain-name.patch
+helium/macos/change-product-dir-name.patch
+helium/macos/rust-dep.patch
+helium/macos/rbe-linux-clang-wrapper.patch
+helium/macos/clean-main-menu.patch
+
+helium/macos/updater/sparkle-glue.patch
+helium/macos/updater/sparkle2-integration.patch
+
+helium/macos/applescript-tab-select-command.patch
+helium/macos/open-shortcuts-settings-action.patch
+helium/macos/native-translation-context-option.patch
+helium/macos/prevent-reset-on-keychain-unavailability.patch
+helium/macos/chromium-signing.patch
+helium/macos/respect-swiftshader-buildflag.patch
+helium/macos/widevine-helper-entitlements.patch
+helium/macos/lockdown-mode-imageio.patch
+helium/macos/disable-chromium-immersive-fullscreen.patch
+helium/macos/helium-immersive-fullscreen.patch
+helium/macos/fix-history-swiper-lifetime.patch
+helium/macos/native-frame-materials.patch
+
+helium/linux/change-chromium-branding.patch
+helium/linux/rename-chrome-binary.patch
+helium/linux/use-default-theme.patch
+helium/linux/add-middle-click-paste-flag.patch
+helium/linux/add-error-for-missing-desktop-file.patch
+helium/linux/disable-tab-strokes.patch
+
+helium/windows/change-branding.patch
+helium/windows/helium-versioning.patch
+helium/windows/setup-chromium-version-migration.patch
+helium/windows/bundle-elevation-service.patch
+helium/windows/bundle-hyphenation-data.patch
+helium/windows/rbe-linux-workers.patch
+helium/windows/honor-swiftshader-buildflag.patch
+
+helium/windows/updater/glue.patch
+helium/windows/updater/build-wiring.patch
+helium/windows/updater/register.patch
+helium/windows/updater/helper.patch
+helium/windows/updater/update-notifications.patch
 local/workspaces/00-prefs.patch
 local/workspaces/01-model.patch
 local/workspaces/02-render.patch
@@ -527,3 +584,9 @@ local/workspaces/115-space-scroll.patch
 local/workspaces/116-restart-stand-in.patch
 local/workspaces/117-switch-stand-in.patch
 local/workspaces/118-build-checks.patch
+local/workspaces/119-space-box.patch
+local/workspaces/120-box-swap.patch
+local/workspaces/121-box-marks.patch
+local/workspaces/122-renamed-tab-spoken-name.patch
+local/workspaces/123-watch-pref-once.patch
+local/workspaces/124-r12-chromium-159.patch

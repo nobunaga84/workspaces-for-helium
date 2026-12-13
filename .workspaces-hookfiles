@@ -8,8 +8,6 @@ chrome/browser/BUILD.gn
 chrome/browser/chrome_content_browser_client_navigation_throttles.cc
 chrome/browser/extensions/BUILD.gn
 chrome/browser/extensions/api/settings_private/prefs_util.cc
-chrome/browser/glic/browser_ui/tab_underline_view.cc
-chrome/browser/glic/browser_ui/tab_underline_view.h
 chrome/browser/prefs/BUILD.gn
 chrome/browser/prefs/browser_prefs.cc
 chrome/browser/renderer_context_menu/render_view_context_menu.cc
@@ -37,6 +35,7 @@ chrome/browser/ui/navigator/BUILD.gn
 chrome/browser/ui/navigator/browser_navigator.cc
 chrome/browser/ui/startup/startup_browser_creator.cc
 chrome/browser/ui/tab_ui_helper.cc
+chrome/browser/ui/tab_ui_helper.h
 chrome/browser/ui/tabs/BUILD.gn
 chrome/browser/ui/tabs/back_to_opener/BUILD.gn
 chrome/browser/ui/tabs/back_to_opener/back_to_opener_controller.cc
@@ -46,6 +45,7 @@ chrome/browser/ui/tabs/tab_list_bridge.cc
 chrome/browser/ui/tabs/tab_menu_model.cc
 chrome/browser/ui/tabs/tab_menu_model.h
 chrome/browser/ui/tabs/tab_strip_model.cc
+chrome/browser/ui/tabs/tab_strip_model_delegate.cc
 chrome/browser/ui/tabs/tab_strip_model_delegate.h
 chrome/browser/ui/views/frame/base_tab_strip_region_view.cc
 chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
@@ -57,6 +57,7 @@ chrome/browser/ui/views/tabs/common/tab_group_view.cc
 chrome/browser/ui/views/tabs/common/tab_strip_collection_controller.cc
 chrome/browser/ui/views/tabs/common/tab_strip_collection_controller.h
 chrome/browser/ui/views/tabs/common/tab_strip_view.cc
+chrome/browser/ui/views/tabs/common/tab_strip_view.h
 chrome/browser/ui/views/tabs/common/tab_view_vertical_layout.cc
 chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.cc
 chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.h
@@ -64,6 +65,8 @@ chrome/browser/ui/views/tabs/common/unpinned_tab_container_view_vertical_layout.
 chrome/browser/ui/views/tabs/common/unpinned_tab_container_view_vertical_layout.h
 chrome/browser/ui/views/tabs/shared/BUILD.gn
 chrome/browser/ui/views/tabs/shared/new_tab_button_menu_model.cc
+chrome/browser/ui/views/tabs/tab/BUILD.gn
+chrome/browser/ui/views/tabs/tab/tab_accessibility.cc
 chrome/browser/ui/views/tabs/vertical/BUILD.gn
 chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_bottom_container.cc
 chrome/browser/ui/views/toolbar/BUILD.gn

@@ -1,14 +1,14 @@
 --- a/chrome/browser/ui/views/tabs/common/tab_collection_animating_layout_manager.cc
 +++ b/chrome/browser/ui/views/tabs/common/tab_collection_animating_layout_manager.cc
-@@ -11,6 +11,7 @@
- #include "base/check_deref.h"
+@@ -12,6 +12,7 @@
  #include "base/containers/flat_map.h"
  #include "base/containers/flat_set.h"
+ #include "chrome/browser/ui/views/tabs/common/tab_strip_utils.h"
 +#include "chrome/browser/ui/views/tabs/common/workspace_view_hooks.h"
  #include "third_party/abseil-cpp/absl/container/inlined_vector.h"
  #include "ui/base/class_property.h"
  #include "ui/compositor/layer.h"
-@@ -254,9 +255,14 @@ TabCollectionAnimatingLayoutManager::~Ta
+@@ -302,9 +303,14 @@ TabCollectionAnimatingLayoutManager::~Ta
  
  bool TabCollectionAnimatingLayoutManager::OnViewAdded(views::View* host,
                                                        views::View* view) {
@@ -24,7 +24,7 @@
        !delegate_->IsViewDragging(*view) &&
        delegate_->ShouldAnimateOpacityForAddAndRemove(*view)) {
      // Added views should animate opacity from invisible to fully opaque.
-@@ -283,7 +289,8 @@ gfx::Size TabCollectionAnimatingLayoutMa
+@@ -342,7 +348,8 @@ gfx::Size TabCollectionAnimatingLayoutMa
    // layout manager.
    gfx::Size target_preferred_size =
        target_layout_manager_->GetPreferredSize(host);
@@ -34,7 +34,7 @@
      if (IsVerticalOrWrappingVertically()) {
        target_preferred_size.set_height(current_layout_content_size_);
      } else {
-@@ -304,7 +311,8 @@ gfx::Size TabCollectionAnimatingLayoutMa
+@@ -363,7 +370,8 @@ gfx::Size TabCollectionAnimatingLayoutMa
    // layout manager.
    gfx::Size target_preferred_size =
        target_layout_manager_->GetPreferredSize(host, available_size);
@@ -44,7 +44,7 @@
      if (IsVerticalOrWrappingVertically()) {
        target_preferred_size.set_height(current_layout_content_size_);
      } else {
-@@ -339,6 +347,20 @@ int TabCollectionAnimatingLayoutManager:
+@@ -406,6 +414,20 @@ int TabCollectionAnimatingLayoutManager:
  
  void TabCollectionAnimatingLayoutManager::OnLayoutChanged() {
    LayoutManagerBase::OnLayoutChanged();
@@ -65,7 +65,7 @@
    if (suppress_recalculate_target_ ||
        GetTopLevelAnimatingLayoutManager(this) != this) {
      // `View::InvalidateLayout()` always bubbles up to `parent()`, whose own
-@@ -399,7 +421,8 @@ TabCollectionAnimatingLayoutManager::Cal
+@@ -466,7 +488,8 @@ TabCollectionAnimatingLayoutManager::Cal
  void TabCollectionAnimatingLayoutManager::LayoutImpl() {
    // Recalculate the target layout if the available size bounds changed (e.g.
    // when the host or parent container is resized without invalidating layout).
@@ -75,7 +75,7 @@
      RecalculateTarget();
    }
  
-@@ -579,6 +602,7 @@ bool TabCollectionAnimatingLayoutManager
+@@ -670,6 +693,7 @@ bool TabCollectionAnimatingLayoutManager
    if (!host_view()) {
      return false;
    }
@@ -85,7 +85,7 @@
    last_target_size_bounds_ = size_bounds;
 --- a/chrome/browser/ui/views/tabs/common/tab_collection_animating_layout_manager.h
 +++ b/chrome/browser/ui/views/tabs/common/tab_collection_animating_layout_manager.h
-@@ -337,6 +337,10 @@ class TabCollectionAnimatingLayoutManage
+@@ -352,6 +352,10 @@ class TabCollectionAnimatingLayoutManage
    // to its target size. In such cases animating the host's preferred size
    // avoids clipping close / fade-out animations.
    const bool animate_host_size_ = false;

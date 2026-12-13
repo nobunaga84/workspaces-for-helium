@@ -97,23 +97,23 @@
    // is re-read on each layout, so the view layer only needs to be told to
 --- a/chrome/browser/ui/views/tabs/vertical/BUILD.gn
 +++ b/chrome/browser/ui/views/tabs/vertical/BUILD.gn
-@@ -15,6 +15,7 @@ source_set("vertical") {
+@@ -14,6 +14,7 @@ source_set("vertical") {
+     "vertical_tab_strip_focus_swipe_controller.h",
      "vertical_tab_strip_scroll_bar.h",
-     "vertical_tab_strip_segmented_control.h",
      "vertical_tab_strip_top_container.h",
 +    "workspace_rail_view.h",
    ]
  
    public_deps = [ "//chrome/browser/ui/views/tabs/common" ]
-@@ -46,6 +47,7 @@ source_set("impl") {
+@@ -44,6 +45,7 @@ source_set("impl") {
+     "vertical_tab_strip_focus_swipe_controller.cc",
      "vertical_tab_strip_scroll_bar.cc",
-     "vertical_tab_strip_segmented_control.cc",
      "vertical_tab_strip_top_container.cc",
 +    "workspace_rail_view.cc",
    ]
  
    deps = [
-@@ -68,6 +70,8 @@ source_set("impl") {
+@@ -66,6 +68,8 @@ source_set("impl") {
      "//chrome/browser/ui/tabs:utils",
      "//chrome/browser/ui/tabs/organizer:impl",
      "//chrome/browser/ui/tabs/saved_tab_groups",

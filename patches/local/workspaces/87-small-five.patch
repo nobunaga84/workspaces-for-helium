@@ -1,24 +1,24 @@
 --- a/chrome/browser/sessions/session_restore.cc
 +++ b/chrome/browser/sessions/session_restore.cc
-@@ -81,6 +81,7 @@
+@@ -83,6 +83,7 @@
  #include "chrome/browser/ui/tabs/tab_strip_model_selection_state.h"
  #include "chrome/browser/ui/tabs/tab_strip_user_gesture_details.h"
  #include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
 +#include "chrome/browser/ui/tabs/workspaces/workspace_session_data.h"
  #include "chrome/browser/ui/ui_features.h"
- #include "chrome/browser/ui/waap/initial_webui_window_metrics_manager.h"
+ #include "chrome/browser/ui/waap/window_creation.h"
  #include "chrome/browser/ui/webui/whats_new/whats_new_util.h"
-@@ -1416,6 +1417,10 @@ class SessionRestoreImpl : public Browse
-     base::TimeTicks now = base::TimeTicks::Now();
+@@ -1442,6 +1443,10 @@ class SessionRestoreImpl : public Browse
      BrowserWindowInterface* browser_window =
-         CreateBrowserWindow(std::move(params));
+         waap::CreateBrowserWindowAndRecordCreationSource(
+             std::move(params), waap::NewWindowCreationSource::kSessionRestore);
 +    // Helium Workspaces (C9): the window's own open folders, in this task,
 +    // before its pinned section first draws.
 +    workspaces::RestoreWindowFromExtraData(
 +        browser_window->GetUnownedUserDataHost(), extra_data);
-     if (auto* manager =
-             InitialWebUIWindowMetricsManager::From(browser_window)) {
-       manager->SetWindowCreationInfo(
+     g_is_any_session_restored = true;
+     return browser_window;
+   }
 --- a/chrome/browser/sessions/session_service_base.cc
 +++ b/chrome/browser/sessions/session_service_base.cc
 @@ -39,6 +39,7 @@
@@ -29,7 +29,7 @@
  #include "chrome/browser/ui/ui_features.h"
  #include "chrome/browser/ui/window_feature_controller/window_feature_controller.h"
  #include "chrome/browser/ui/window_metadata/window_metadata_controller.h"
-@@ -798,6 +799,19 @@ void SessionServiceBase::BuildCommandsFo
+@@ -802,6 +803,19 @@ void SessionServiceBase::BuildCommandsFo
              base::NumberToString(controller->GetUncollapsedWidth())));
    }
  
@@ -51,18 +51,18 @@
      WebContents* tab = tab_interface->GetContents();
 --- a/chrome/browser/ui/BUILD.gn
 +++ b/chrome/browser/ui/BUILD.gn
-@@ -247,6 +247,8 @@ if (!is_android) {
+@@ -249,6 +249,8 @@ if (!is_android) {
+       "//chrome/browser/ui/performance_controls",
        "//chrome/browser/ui/tabs:features",
        "//chrome/browser/ui/tabs:tab_strip",
-       "//chrome/browser/ui/tabs/saved_tab_groups",
 +      "//chrome/browser/ui/tabs/workspaces:emoji",
 +      "//chrome/browser/ui/tabs/workspaces:tab_data",
        "//chrome/browser/ui/web_applications",
        "//chrome/common:constants",
-       "//components/security_interstitials/content:security_interstitial_page",
+       "//components/favicon/core",
 --- a/chrome/browser/ui/browser_live_tab_context.cc
 +++ b/chrome/browser/ui/browser_live_tab_context.cc
-@@ -250,6 +250,11 @@ BrowserLiveTabContext::GetExtraDataForWi
+@@ -248,6 +248,11 @@ BrowserLiveTabContext::GetExtraDataForWi
      }
    }
  
@@ -74,7 +74,7 @@
    return data;
  }
  
-@@ -625,6 +630,9 @@ sessions::LiveTabContext* BrowserLiveTab
+@@ -624,6 +629,9 @@ sessions::LiveTabContext* BrowserLiveTab
  
    BrowserWindowInterface* browser =
        CreateBrowserWindow(std::move(*create_params));
@@ -86,8 +86,8 @@
  }
 --- a/chrome/browser/ui/tab_ui_helper.cc
 +++ b/chrome/browser/ui/tab_ui_helper.cc
-@@ -26,6 +26,8 @@
- #include "chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_web_contents_listener.h"
+@@ -30,6 +30,8 @@
+ #include "chrome/browser/ui/tabs/features.h"
  #include "chrome/browser/ui/tabs/split_tab_metrics.h"
  #include "chrome/browser/ui/tabs/tab_strip_model.h"
 +#include "chrome/browser/ui/tabs/workspaces/workspace_emoji.h"
@@ -95,7 +95,7 @@
  #include "chrome/browser/ui/tabs/workspaces/workspace_tab_data.h"
  #include "chrome/browser/ui/web_applications/app_browser_controller.h"
  #include "chrome/browser/ui/web_applications/web_app_browser_controller.h"
-@@ -169,6 +171,10 @@ bool TabUIHelper::ShouldRenderLoadingTit
+@@ -195,6 +197,10 @@ bool TabUIHelper::ShouldRenderLoadingTit
  }
  
  bool TabUIHelper::ShouldThemifyFavicon() {
@@ -106,7 +106,7 @@
    content::NavigationEntry* const entry =
        tab().GetContents()->GetController().GetLastCommittedEntry();
    return entry && favicon::ShouldThemifyFaviconForEntry(entry);
-@@ -212,6 +218,12 @@ bool TabUIHelper::IsMonochromeFavicon()
+@@ -238,6 +244,12 @@ bool TabUIHelper::IsMonochromeFavicon()
  }
  
  ui::ImageModel TabUIHelper::GetFavicon() {
@@ -116,9 +116,9 @@
 +      !emoji.empty()) {
 +    return workspaces::EmojiFavicon(emoji);
 +  }
-   const tab_groups::SavedTabGroupWebContentsListener* wc_listener =
-       tab().GetTabFeatures()->saved_tab_group_web_contents_listener();
-   if (wc_listener) {
+   if (pending_navigation_state_.has_value()) {
+     retained_favicon_ = gfx::Image();
+     return pending_navigation_state_->favicon;
 --- a/chrome/browser/ui/tabs/tab_menu_model.cc
 +++ b/chrome/browser/ui/tabs/tab_menu_model.cc
 @@ -36,6 +36,7 @@
@@ -129,7 +129,7 @@
  #include "chrome/browser/ui/tabs/existing_window_sub_menu_model.h"
  #include "chrome/browser/ui/tabs/features.h"
  #include "chrome/browser/ui/tabs/glic_tab_sub_menu_model.h"
-@@ -494,6 +495,9 @@ void TabMenuModel::Build(int index) {
+@@ -474,6 +475,9 @@ void TabMenuModel::Build(tabs::TabHandle
            tab_strip_->delegate()->GetBrowserWindowInterface())) {
      AddItemWithStringId(TabStripModel::CommandRenameTab,
                          IDS_HELIUM_WORKSPACE_RENAME_TAB);
@@ -139,7 +139,7 @@
      // E15d: Arc's "Pin tab", the menu's half of pinning; the drag is the other.
      AddItemWithStringId(TabStripModel::CommandPinToWorkspace,
                          IDS_HELIUM_WORKSPACE_PIN_TAB);
-@@ -556,6 +560,19 @@ void TabMenuModel::Build(int index) {
+@@ -539,6 +543,19 @@ void TabMenuModel::Build(tabs::TabHandle
      }
    }
  
@@ -159,10 +159,10 @@
    if (ExistingWindowSubMenuModel::ShouldShowSubmenu(tab_strip_->profile())) {
      // Create submenu with existing windows
      add_to_existing_window_submenu_ = ExistingWindowSubMenuModel::Create(
-@@ -593,9 +610,12 @@ void TabMenuModel::Build(int index) {
+@@ -576,9 +593,12 @@ void TabMenuModel::Build(tabs::TabHandle
  
    AddSeparator(ui::NORMAL_SEPARATOR);
-   bool will_pin = tab_strip_->WillContextMenuPin(index);
+   bool will_pin = tab_strip_->WillContextMenuPin(context_tab);
 +  // Helium Workspaces (the owner, after C16's try): "Add to Favorites", so it
 +  // is told apart from "Pin to workspace" in the same menu, and
 +  // "Remove from Favorites" (LOCAL.md 120's renames).
@@ -175,7 +175,7 @@
      SetIconForCommandId(
 --- a/chrome/browser/ui/tabs/tab_strip_model.cc
 +++ b/chrome/browser/ui/tabs/tab_strip_model.cc
-@@ -2820,6 +2820,8 @@ bool TabStripModel::IsContextMenuCommand
+@@ -3015,6 +3015,8 @@ bool TabStripModel::IsContextMenuCommand
      case CommandAnchorTab:
      case CommandRenameTab:
      case CommandSnoozeTab:
@@ -184,7 +184,7 @@
        // Helium Workspaces. The submenu decides per item whether a destination
        // makes sense; the parent is enabled whenever it exists at all, and
        // ExistingWorkspaceSubMenuModel::ShouldShowSubmenu() is what decides
-@@ -3028,6 +3030,8 @@ void TabStripModel::ExecuteContextMenuCo
+@@ -3242,6 +3244,8 @@ void TabStripModel::ExecuteContextMenuCo
      case CommandRenameTab:
      case CommandPinToWorkspace:
      case CommandSnoozeTab:
@@ -1709,7 +1709,7 @@
    base::Time left_at_;
 --- a/chrome/browser/ui/views/tabs/browser_tab_strip_controller.cc
 +++ b/chrome/browser/ui/views/tabs/browser_tab_strip_controller.cc
-@@ -911,6 +911,12 @@ void BrowserTabStripController::ExecuteC
+@@ -907,6 +907,12 @@ void BrowserTabStripController::ExecuteC
      ShowRenameTabDialog(tab);
      return;
    }
@@ -1724,7 +1724,7 @@
  
 --- a/chrome/browser/ui/views/tabs/common/tab_strip_collection_controller.cc
 +++ b/chrome/browser/ui/views/tabs/common/tab_strip_collection_controller.cc
-@@ -571,6 +571,22 @@ void TabStripCollectionController::Execu
+@@ -624,6 +624,22 @@ void TabStripCollectionController::Execu
      ShowRenameTabDialog(tab);
      return;
    }
@@ -1749,7 +1749,7 @@
    if (command_id == TabStripModel::CommandPinToWorkspace) {
 --- a/chrome/browser/ui/views/tabs/vertical/BUILD.gn
 +++ b/chrome/browser/ui/views/tabs/vertical/BUILD.gn
-@@ -109,11 +109,16 @@ source_set("impl") {
+@@ -107,11 +107,16 @@ source_set("impl") {
      # cycle (LOCAL.md 43). //chrome/browser/sessions is likewise the header
      # target (TabRestoreServiceFactory, the archive's restore), never :impl;
      # //chrome/browser/ui/tabs already reaches it as a public dep, so it adds

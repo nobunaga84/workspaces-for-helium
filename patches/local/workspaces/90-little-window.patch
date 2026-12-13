@@ -12,7 +12,7 @@
    (*s_allowlist)[::embedder_support::kAlternateErrorPagesEnabled] =
 --- a/chrome/browser/resources/settings/appearance_page/appearance_layout_page.html.ts
 +++ b/chrome/browser/resources/settings/appearance_page/appearance_layout_page.html.ts
-@@ -33,6 +33,11 @@ export function getHtml(this: SettingsAp
+@@ -40,6 +40,11 @@ export function getHtml(this: SettingsAp
        label="$i18n{tabStripRightAlign}">
    </settings-toggle-button>
    <settings-toggle-button class="hr"
@@ -38,7 +38,7 @@
      {ui::VKEY_F, ui::EF_ALT_DOWN, IDC_SHOW_APP_MENU},
 --- a/chrome/browser/ui/browser_command_controller.cc
 +++ b/chrome/browser/ui/browser_command_controller.cc
-@@ -62,6 +62,7 @@
+@@ -63,6 +63,7 @@
  #include "chrome/browser/ui/actions/command_action_updater.h"
  #include "chrome/browser/ui/browser_actions.h"
  #include "chrome/browser/ui/browser_commands.h"
@@ -46,7 +46,7 @@
  #include "chrome/browser/ui/browser_element_identifiers.h"
  #include "chrome/browser/ui/browser_select_file_dialog_controller.h"
  #include "chrome/browser/ui/browser_window.h"
-@@ -572,6 +573,14 @@ bool BrowserCommandController::IsReserve
+@@ -574,6 +575,14 @@ bool BrowserCommandController::IsReserve
    }
  #endif
  
@@ -63,15 +63,15 @@
  
 --- a/chrome/browser/ui/browser_commands.cc
 +++ b/chrome/browser/ui/browser_commands.cc
-@@ -131,6 +131,7 @@
+@@ -133,6 +133,7 @@
  #include "chrome/browser/ui/ui_features.h"
  #include "chrome/browser/ui/user_education/browser_user_education_interface.h"
  #include "chrome/browser/ui/views/frame/browser_view.h"
 +#include "chrome/browser/ui/views/tabs/vertical/workspace_little_window.h"
- #include "chrome/browser/ui/waap/initial_webui_window_metrics_manager.h"
+ #include "chrome/browser/ui/waap/window_creation.h"
  #include "chrome/browser/ui/web_applications/app_browser_controller.h"
  #include "chrome/browser/ui/web_applications/web_app_launch_utils.h"
-@@ -2071,6 +2072,12 @@ bool HasKeyboardFocusedTab(const Browser
+@@ -2076,6 +2077,12 @@ bool HasKeyboardFocusedTab(const Browser
  
  void ConvertPopupToTabbedBrowser(BrowserWindowInterface* browser) {
    base::RecordAction(UserMetricsAction("ShowAsTab"));
@@ -86,7 +86,7 @@
    // will trigger OnShutdownStarting for Window close. Create the new browser
 --- a/chrome/browser/ui/startup/startup_browser_creator.cc
 +++ b/chrome/browser/ui/startup/startup_browser_creator.cc
-@@ -156,6 +156,13 @@
+@@ -157,6 +157,13 @@
  using content::BrowserThread;
  using content::ChildProcessSecurityPolicy;
  
@@ -100,7 +100,7 @@
  namespace {
  
  // Dumps the current set of the browser process's histograms to |output_file|.
-@@ -1418,6 +1425,24 @@ bool StartupBrowserCreator::ProcessCmdLi
+@@ -1434,6 +1441,24 @@ bool StartupBrowserCreator::ProcessCmdLi
      return true;
    }
  
@@ -291,7 +291,7 @@
  TEST(WorkspacePrefsTest, RegistersWorkspacesPref) {
 --- a/chrome/browser/ui/views/tabs/vertical/BUILD.gn
 +++ b/chrome/browser/ui/views/tabs/vertical/BUILD.gn
-@@ -18,6 +18,7 @@ source_set("vertical") {
+@@ -17,6 +17,7 @@ source_set("vertical") {
      "workspace_arc_importer.h",
      "workspace_archive_view.h",
      "workspace_link_preview.h",
@@ -299,7 +299,7 @@
      "workspace_pinned_section_view.h",
      "workspace_quick_search_view.h",
      "workspace_rail_view.h",
-@@ -65,6 +66,7 @@ source_set("impl") {
+@@ -63,6 +64,7 @@ source_set("impl") {
      "workspace_arc_importer.cc",
      "workspace_archive_view.cc",
      "workspace_link_preview.cc",
@@ -503,7 +503,7 @@
 +#endif  // CHROME_BROWSER_UI_VIEWS_TABS_VERTICAL_WORKSPACE_LITTLE_WINDOW_H_
 --- a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
 +++ b/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
-@@ -645,6 +645,8 @@ void AddAppearanceStrings(content::WebUI
+@@ -610,6 +610,8 @@ void AddAppearanceStrings(content::WebUI
        {"browserLayoutCompact", IDS_SETTINGS_BROWSER_LAYOUT_COMPACT},
        {"browserLayoutVertical", IDS_SETTINGS_BROWSER_LAYOUT_VERTICAL},
        {"tabStripRightAlign", IDS_SETTINGS_TAB_STRIP_RIGHT_ALIGN},

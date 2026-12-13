@@ -1,8 +1,8 @@
 --- a/chrome/browser/ui/tabs/existing_base_sub_menu_model.h
 +++ b/chrome/browser/ui/tabs/existing_base_sub_menu_model.h
-@@ -47,18 +47,23 @@ class ExistingBaseSubMenuModel : public
+@@ -53,18 +53,23 @@ class ExistingBaseSubMenuModel : public
+   static constexpr int kMinSplitTabMenuModelCommandId = 1701;
    static constexpr int kMinSplitTabSwapMenuModelCommandId = 1801;
-   static constexpr int kMinSplitViewLayoutMenuModelCommandId = 1901;
    static constexpr int kMinSplitTabMuteMenuModelCommandId = 2001;
 -  // Helium Workspaces. ExistingWorkspaceSubMenuModel does not derive from this
 -  // class, but it takes a range from this list anyway: the list is what stops
@@ -35,7 +35,7 @@
    ExistingBaseSubMenuModel& operator=(const ExistingBaseSubMenuModel&) = delete;
 --- a/chrome/browser/ui/tabs/tab_menu_model.cc
 +++ b/chrome/browser/ui/tabs/tab_menu_model.cc
-@@ -531,11 +531,13 @@ void TabMenuModel::Build(int index) {
+@@ -511,11 +511,13 @@ void TabMenuModel::Build(tabs::TabHandle
          std::ranges::find(entries, service->active_guid(),
                            &workspaces::prefs::WorkspaceEntry::guid);
      if (!site.empty() && entry != entries.end()) {
@@ -59,10 +59,10 @@
  
  #include <memory>
 +#include <string>
+ #include <vector>
  
  #include "base/memory/raw_ptr.h"
- #include "base/memory/weak_ptr.h"
-@@ -64,6 +65,13 @@ class TabMenuModel : public ui::SimpleMe
+@@ -67,6 +68,13 @@ class TabMenuModel : public ui::SimpleMe
    void ActivatedAt(size_t index) override;
    void ActivatedAt(size_t index, int event_flags) override;
  
@@ -76,7 +76,7 @@
  #if BUILDFLAG(ENABLE_EXTENSIONS)
    // Returns the `ContextMenuMatcher` managing the extension-provided menu
    // items. This must be public because `TabContextMenuController`, which
-@@ -100,6 +108,8 @@ class TabMenuModel : public ui::SimpleMe
+@@ -103,6 +111,8 @@ class TabMenuModel : public ui::SimpleMe
    std::unique_ptr<ui::SimpleMenuModel> move_to_workspace_submenu_;
    std::unique_ptr<ui::SimpleMenuModel> anchor_submenu_;
    std::unique_ptr<ui::SimpleMenuModel> snooze_submenu_;
@@ -87,7 +87,7 @@
    std::unique_ptr<ui::SimpleMenuModel>
 --- a/chrome/browser/ui/tabs/tab_strip_model.cc
 +++ b/chrome/browser/ui/tabs/tab_strip_model.cc
-@@ -1641,6 +1641,7 @@ void TabStripModel::ExtendSelectionTo(in
+@@ -1740,6 +1740,7 @@ void TabStripModel::ExtendSelectionTo(in
          {tabs_to_append.begin(), tabs_to_append.end()});
    }
  
@@ -95,7 +95,7 @@
    SetSelection(new_model, TabStripModelObserver::CHANGE_REASON_NONE,
                 /*triggered_by_other_operation=*/false);
  }
-@@ -1743,6 +1744,7 @@ void TabStripModel::AddSelectionFromAnch
+@@ -1842,6 +1843,7 @@ void TabStripModel::AddSelectionFromAnch
      new_model.SetActiveTab(tab);
    }
  
@@ -310,7 +310,7 @@
    // C33: closes those of `tabs` that CanSnooze(), each marked to wake at
 --- a/chrome/browser/ui/views/tabs/common/tab_strip_collection_controller.cc
 +++ b/chrome/browser/ui/views/tabs/common/tab_strip_collection_controller.cc
-@@ -587,12 +587,18 @@ void TabStripCollectionController::Execu
+@@ -640,12 +640,18 @@ void TabStripCollectionController::Execu
      }
      return;
    }

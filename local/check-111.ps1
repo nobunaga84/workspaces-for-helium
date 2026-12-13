@@ -1,6 +1,7 @@
 param([string]$Tag = "p111")
 # I1 Fix 3 / patch 111: every tab view's Glic underline recoloured itself on every tab switch (3 ThemeService lookups
-# per tab, ~37 ms at 3,238 tabs), and GetFocusedTabIndex walked the whole tab tree once per tab (~30 ms). Hands-free,
+# per tab, ~37 ms at 3,238 tabs; since R12 / Chromium 159 its own IsShowing() guard stops that and 111 keeps only the
+# focus half: 9 lookups per switch, 12-13), and GetFocusedTabIndex walked the whole tab tree once per tab (~30 ms). Hands-free,
 # small: a throwaway copy of the smoke profile, 100 blank tabs opened through DevTools, two of them shown in turn 10
 # times under Chrome's trace, the browser closed through DevTools, then grade-i1.py --tail-themes 50: the lookups
 # after Browser::OnActiveTabChanged's toolbar update, ~3 per tab before 111, a handful after.

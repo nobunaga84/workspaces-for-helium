@@ -1,0 +1,1509 @@
+--- a/chrome/browser/ui/BUILD.gn
++++ b/chrome/browser/ui/BUILD.gn
+@@ -250,6 +250,7 @@ if (!is_android) {
+       "//chrome/browser/ui/tabs:features",
+       "//chrome/browser/ui/tabs:tab_strip",
+       "//chrome/browser/ui/tabs/workspaces:emoji",
++      "//chrome/browser/ui/tabs/workspaces:guest",
+       "//chrome/browser/ui/tabs/workspaces:tab_data",
+       "//chrome/browser/ui/web_applications",
+       "//chrome/common:constants",
+--- a/chrome/browser/ui/tab_ui_helper.cc
++++ b/chrome/browser/ui/tab_ui_helper.cc
+@@ -31,6 +31,7 @@
+ #include "chrome/browser/ui/tabs/split_tab_metrics.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/tabs/workspaces/workspace_emoji.h"
++#include "chrome/browser/ui/tabs/workspaces/workspace_guest.h"
+ #include "chrome/browser/ui/tabs/workspaces/workspace_session_data.h"
+ #include "chrome/browser/ui/tabs/workspaces/workspace_tab_data.h"
+ #include "chrome/browser/ui/web_applications/app_browser_controller.h"
+@@ -164,6 +165,15 @@ base::CallbackListSubscription TabUIHelp
+ }
+ 
+ std::u16string TabUIHelper::GetTitle() const {
++  // Helium Workspaces (wish 9 step 3): a guest -- a tab outside its
++  // workspace's container -- names its container in front of its title. One
++  // hook here, for E11's reason below; the rule is the fork's own
++  // (workspace_guest.h).
++  return workspaces::TitleWithGuestBox(web_contents(), tab().IsPinned(),
++                                       GetTitleWithoutBox());
++}
++
++std::u16string TabUIHelper::GetTitleWithoutBox() const {
+   // Helium Workspaces (E11): a title the user typed wins over the page's own.
+   // One hook here rather than one per consumer -- tab_data.cc, tab search and
+   // the hover card all read this function. First, before a deferred saved-
+--- a/chrome/browser/ui/tab_ui_helper.h
++++ b/chrome/browser/ui/tab_ui_helper.h
+@@ -147,6 +147,10 @@ class TabUIHelper : public tabs::Content
+   void OnGetPendingNavigationFaviconImageResult(
+       const favicon_base::FaviconImageResult& result);
+ 
++  // Helium Workspaces (wish 9): the title before GetTitle() names a guest's
++  // container in front of it.
++  std::u16string GetTitleWithoutBox() const;
++
+   void OnTabPinnedStatusChange(tabs::TabInterface* tab_interface,
+                                bool new_pinned_state);
+ 
+--- a/chrome/browser/ui/tabs/workspaces/BUILD.gn
++++ b/chrome/browser/ui/tabs/workspaces/BUILD.gn
+@@ -144,6 +144,33 @@ source_set("prefs") {
+   ]
+ }
+ 
++# Wish 9 step 3: which box a page is in, which box a workspace names, and
++# whether the page is a guest there (workspace_guest.h). A leaf like ":prefs":
++# Helium's container COMPONENTS only, never //brave/browser/containers, which
++# depends on //chrome/browser/ui/tabs. The tab title
++# (//chrome/browser/ui:tab_ui_helper) and ":workspaces" depend on it, so it
++# must never depend on ":workspaces" or on ":containers".
++source_set("guest") {
++  sources = [
++    "workspace_guest.cc",
++    "workspace_guest.h",
++  ]
++
++  deps = [
++    ":prefs",
++    ":tab_data",
++    "//base",
++    "//brave/components/containers/content/browser",
++    "//brave/components/containers/core/browser",
++    "//brave/components/containers/core/common",
++    "//chrome/app:generated_resources",
++    "//components/prefs",
++    "//components/user_prefs",
++    "//content/public/browser",
++    "//ui/base",
++  ]
++}
++
+ # Wish 9: a workspace's box (container) as a storage partition. Its own target
+ # because //brave/browser/containers depends on //chrome/browser/ui/tabs, which
+ # depends on ":workspaces": ":workspaces" stores the box id only and must never
+@@ -156,6 +183,7 @@ source_set("containers") {
+   ]
+ 
+   deps = [
++    ":guest",
+     ":prefs",
+     "//base",
+     "//brave/browser/containers",
+@@ -165,6 +193,7 @@ source_set("containers") {
+     "//chrome/browser/profiles:profile",
+     "//components/sessions",
+     "//content/public/browser",
++    "//skia",
+   ]
+ }
+ 
+@@ -293,6 +322,10 @@ source_set("workspaces") {
+     # ":pins" for the homes of a workspace's pinned pages, which "Close
+     # duplicate tabs..." keeps (C32). //base-only, so no cycle.
+     ":pins",
++
++    # ":guest" for the box an archived guest or favorite keeps (wish 9 step
++    # 3). A leaf: Helium's container components only, so no cycle.
++    ":guest",
+     ":prefs",
+     ":stamping",
+     ":tab_data",
+--- a/chrome/browser/ui/tabs/workspaces/workspace_archive.cc
++++ b/chrome/browser/ui/tabs/workspaces/workspace_archive.cc
+@@ -43,6 +43,7 @@ constexpr char kArchivedAtKey[] = "archi
+ constexpr char kLastActiveKey[] = "last_active";
+ constexpr char kWakeAtKey[] = "wake_at";
+ constexpr char kFavoriteKey[] = "favorite";
++constexpr char kBoxKey[] = "box";
+ 
+ // Its address is the store's key among its profile's user data.
+ constexpr char kUserDataKey[] = "helium_workspace_archive";
+@@ -67,6 +68,9 @@ base::DictValue EntryToValue(const Archi
+   if (entry.favorite) {
+     dict.Set(kFavoriteKey, true);
+   }
++  if (entry.box) {
++    dict.Set(kBoxKey, *entry.box);
++  }
+   return dict;
+ }
+ 
+@@ -138,6 +142,11 @@ std::optional<ArchiveEntry> EntryFromVal
+     }
+     entry.favorite = favorite->GetBool();
+   }
++  // Wish 9: only where Restore opens the page, so a box that is not a string
++  // reads as none kept, never a reason to refuse the file (as the pins file).
++  if (const std::string* box = dict->FindString(kBoxKey)) {
++    entry.box = *box;
++  }
+   return entry;
+ }
+ 
+--- a/chrome/browser/ui/tabs/workspaces/workspace_archive.h
++++ b/chrome/browser/ui/tabs/workspaces/workspace_archive.h
+@@ -77,6 +77,12 @@ struct ArchiveEntry {
+   // screen at the close and restored pinned. An older build ignores the key
+   // and restores it as an ordinary tab: the version stays 1 here too.
+   bool favorite = false;
++  // Wish 9: the page's own box (a container id; empty = no box), kept only
++  // for a page the owner put in a box by hand: a favorite in a box, or a
++  // guest -- a tab outside its workspace's box. Nothing for every other
++  // page, which Restore opens in its workspace's box. An older build ignores
++  // the key and drops it at its next write: the version stays 1.
++  std::optional<std::string> box;
+ 
+   bool snoozed() const { return !wake_at.is_null(); }
+ 
+@@ -95,7 +101,7 @@ std::string_view ReasonName(ArchiveEntry
+ // version can read -- an entry with an empty id or url, an unknown reason, a
+ // time that does not parse, a favorite mark that is not a bool (C27), or an
+ // id twice -- and the store then keeps the file aside rather than write over
+-// it.
++// it. A box that is not a string reads as none kept (wish 9).
+ inline constexpr int kArchiveFileVersion = 1;
+ base::DictValue ArchiveToValue(const std::vector<ArchiveEntry>& entries);
+ std::optional<std::vector<ArchiveEntry>> ArchiveFromValue(
+--- a/chrome/browser/ui/tabs/workspaces/workspace_archive_unittest.cc
++++ b/chrome/browser/ui/tabs/workspaces/workspace_archive_unittest.cc
+@@ -99,6 +99,30 @@ TEST(WorkspaceArchiveTest, AFavoriteThat
+   EXPECT_EQ(ArchiveFromValue(value), std::nullopt);
+ }
+ 
++// Wish 9 step 3: a page's own box, written only when one was kept; an empty
++// one ("no box") is a value too.
++TEST(WorkspaceArchiveTest, ABoxRoundTripsAndNoneIsNotWritten) {
++  ArchiveEntry guest = Entry("a", "https://a.example/");
++  guest.box = "box-1";
++  ArchiveEntry unboxed = Entry("b", "https://b.example/");
++  unboxed.box = "";
++  const ArchiveEntry plain = Entry("c", "https://c.example/");
++  const std::vector<ArchiveEntry> entries = {guest, unboxed, plain};
++  const base::DictValue value = ArchiveToValue(entries);
++  EXPECT_EQ(ArchiveFromValue(value), entries);
++  const base::ListValue* list = value.FindList("entries");
++  ASSERT_TRUE(list && list->size() == 3);
++  EXPECT_TRUE((*list)[1].GetDict().Find("box"));
++  EXPECT_FALSE((*list)[2].GetDict().Find("box"));
++}
++
++TEST(WorkspaceArchiveTest, ABoxThatIsNotTextReadsAsNoneKept) {
++  const std::vector<ArchiveEntry> entries = {Entry("a", "https://a.example/")};
++  base::DictValue value = ArchiveToValue(entries);
++  (*value.FindList("entries"))[0].GetDict().Set("box", 5);
++  EXPECT_EQ(ArchiveFromValue(value), entries);
++}
++
+ TEST(WorkspaceArchiveTest, ReasonNames) {
+   EXPECT_EQ(ReasonName(ArchiveEntry::Reason::kManual), "manual");
+   EXPECT_EQ(ReasonName(ArchiveEntry::Reason::kWindow), "window");
+--- a/chrome/browser/ui/tabs/workspaces/workspace_box_swap.cc
++++ b/chrome/browser/ui/tabs/workspaces/workspace_box_swap.cc
+@@ -31,6 +31,7 @@
+ #include "components/split_tabs/split_tab_visual_data.h"
+ #include "components/tabs/public/split_tab_data.h"
+ #include "components/tabs/public/tab_interface.h"
++#include "content/public/browser/invalidate_type.h"
+ #include "content/public/browser/navigation_controller.h"
+ #include "content/public/browser/navigation_entry.h"
+ #include "content/public/browser/security_principal.h"
+@@ -311,6 +312,18 @@ int SwapIntoBox(BrowserWindowInterface*
+   return swapped;
+ }
+ 
++// A tab's title names its box while it is a guest (TitleWithGuestBox), and
++// what makes a guest here -- its workspace, or its workspace's box -- changes
++// with no navigation: the titles of `handles` that still stand are read again.
++void RefreshTitles(const std::vector<tabs::TabHandle>& handles) {
++  for (const tabs::TabHandle& handle : handles) {
++    if (tabs::TabInterface* const tab = handle.Get()) {
++      tab->GetContents()->NotifyNavigationStateChanged(
++          content::INVALIDATE_TYPE_TITLE);
++    }
++  }
++}
++
+ // The moved tabs of a move into workspace `guid`, swapped into its box. A
+ // workspace with no box swaps nothing: a tab moved there keeps its box (the
+ // owner, 12-07: as in step 1, no box changes nothing). A box change to none
+@@ -322,19 +335,27 @@ void SwapMoved(BrowserWindowInterface* w
+   if (moved.empty() || !SwapsOn(profile)) {
+     return;
+   }
+-  const Box box = SpaceBox(profile, guid);
+-  if (!box) {
+-    return;
+-  }
+-  if (const int swapped = SwapIntoBox(window, moved, box)) {
+-    LOG(INFO) << "[workspaces] box: " << swapped
+-              << " moved tab(s) reloaded in '" << BoxName(box)
+-              << "' (workspace '" << guid << "')";
++  if (const Box box = SpaceBox(profile, guid)) {
++    if (const int swapped = SwapIntoBox(window, moved, box)) {
++      LOG(INFO) << "[workspaces] box: " << swapped
++                << " moved tab(s) reloaded in '" << BoxName(box)
++                << "' (workspace '" << guid << "')";
++    }
+   }
++  // A tab that kept its box is a guest now, or one no longer (step 3).
++  RefreshTitles(moved);
+ }
+ 
+ }  // namespace
+ 
++void RefreshGuestMarks(BrowserWindowInterface* window) {
++  std::vector<tabs::TabHandle> all;
++  for (tabs::TabInterface* const tab : *window->GetTabStripModel()) {
++    all.push_back(tab->GetHandle());
++  }
++  RefreshTitles(all);
++}
++
+ int MoveTabsToSpace(BrowserWindowInterface* window,
+                     const std::vector<tabs::TabInterface*>& tabs,
+                     std::string_view guid) {
+@@ -412,6 +433,22 @@ void SetSpaceBox(BrowserWindowInterface*
+   for (const auto& [each, handles] : followers) {
+     swapped += SwapIntoBox(each, handles, box);
+   }
++  // The pages that stayed are guests now, or ones no longer (step 3).
++  if (SwapsOn(profile)) {
++    for (BrowserWindowInterface* const each : WindowsOf(profile)) {
++      const WorkspaceService* const its = WorkspaceService::From(each);
++      if (!its || !its->IsEnabled()) {
++        continue;
++      }
++      std::vector<tabs::TabHandle> stayed;
++      for (tabs::TabInterface* const tab : *each->GetTabStripModel()) {
++        if (its->IsTabOfWorkspace(tab, guid)) {
++          stayed.push_back(tab->GetHandle());
++        }
++      }
++      RefreshTitles(stayed);
++    }
++  }
+   LOG(INFO) << "[workspaces] box: workspace '" << guid << "' now in '"
+             << BoxName(box) << "', " << swapped << " page(s) followed";
+ }
+--- a/chrome/browser/ui/tabs/workspaces/workspace_box_swap.h
++++ b/chrome/browser/ui/tabs/workspaces/workspace_box_swap.h
+@@ -66,6 +66,11 @@ void SetSpaceBox(BrowserWindowInterface*
+                  std::string_view guid,
+                  std::string container_id);
+ 
++// Every tab of `window` reads its title again: what makes a guest changed
++// with no move and no box picked -- a workspace was deleted, or Helium's own
++// list of boxes changed. No navigation, no tab strip change.
++void RefreshGuestMarks(BrowserWindowInterface* window);
++
+ }  // namespace workspaces
+ 
+ #endif  // CHROME_BROWSER_UI_TABS_WORKSPACES_WORKSPACE_BOX_SWAP_H_
+--- a/chrome/browser/ui/tabs/workspaces/workspace_containers.cc
++++ b/chrome/browser/ui/tabs/workspaces/workspace_containers.cc
+@@ -6,6 +6,7 @@
+ 
+ #include "base/feature_list.h"
+ #include "base/logging.h"
++#include "base/strings/utf_string_conversions.h"
+ #include "brave/browser/containers/container_specifier_utils.h"
+ #include "brave/browser/containers/containers_service_factory.h"
+ #include "brave/components/containers/core/browser/container_specifier.h"
+@@ -13,7 +14,7 @@
+ #include "brave/components/containers/core/common/features.h"
+ #include "brave/components/containers/core/mojom/containers.mojom.h"
+ #include "chrome/browser/profiles/profile.h"
+-#include "chrome/browser/ui/tabs/workspaces/workspace_prefs.h"
++#include "chrome/browser/ui/tabs/workspaces/workspace_guest.h"
+ #include "components/sessions/core/serialized_navigation_entry.h"
+ 
+ namespace workspaces {
+@@ -23,33 +24,63 @@ std::optional<content::StoragePartitionC
+   if (!profile || guid.empty()) {
+     return std::nullopt;
+   }
+-  for (const prefs::WorkspaceEntry& entry :
+-       prefs::GetWorkspaces(profile->GetPrefs())) {
+-    if (entry.guid != guid) {
+-      continue;
+-    }
+-    if (entry.container_id.empty()) {
+-      return std::nullopt;
+-    }
+-    return containers::GetStoragePartitionConfigForContainerSpecifier(
+-        profile, containers::ContainerId(entry.container_id));
++  const std::string id = SpaceBoxId(profile, guid);
++  if (id.empty()) {
++    return std::nullopt;
+   }
+-  return std::nullopt;
++  return containers::GetStoragePartitionConfigForContainerSpecifier(
++      profile, containers::ContainerId(id));
+ }
+ 
+-void KeyToSpaceBox(Profile* profile,
+-                   std::string_view guid,
+-                   sessions::SerializedNavigationEntry& navigation,
+-                   std::string_view door) {
+-  const std::optional<content::StoragePartitionConfig> box =
+-      SpaceBox(profile, guid);
++void KeyToBox(Profile* profile,
++              std::string_view guid,
++              const std::optional<std::string>& own_box,
++              sessions::SerializedNavigationEntry& navigation,
++              std::string_view door) {
++  std::optional<content::StoragePartitionConfig> box;
++  bool own = false;
++  if (own_box && profile &&
++      base::FeatureList::IsEnabled(containers::features::kContainers)) {
++    if (own_box->empty()) {
++      LOG(INFO) << "[workspaces] box: " << door
++                << " opens in no box, its own (workspace '" << guid << "')";
++      return;
++    }
++    box = containers::GetStoragePartitionConfigForContainerSpecifier(
++        profile, containers::ContainerId(*own_box));
++    own = box.has_value();
++  }
++  if (!box) {
++    box = SpaceBox(profile, guid);
++  }
+   if (!box) {
+     return;
+   }
+   navigation.set_storage_partition_key(
+       {box->partition_domain(), box->partition_name()});
+   LOG(INFO) << "[workspaces] box: " << door << " opens in '"
+-            << box->partition_name() << "' (workspace '" << guid << "')";
++            << box->partition_name() << "'" << (own ? ", its own" : "")
++            << " (workspace '" << guid << "')";
++}
++
++std::optional<BoxLook> SpaceBoxLook(Profile* profile, std::string_view guid) {
++  if (!profile) {
++    return std::nullopt;
++  }
++  const std::string id = SpaceBoxId(profile, guid);
++  const containers::ContainersService* const service =
++      id.empty() ? nullptr : ContainersServiceFactory::GetForProfile(profile);
++  if (!service) {
++    return std::nullopt;
++  }
++  for (const containers::mojom::ContainerPtr& container :
++       service->GetContainers()) {
++    if (container->id == id) {
++      return BoxLook{base::UTF8ToUTF16(container->name),
++                     container->background_color};
++    }
++  }
++  return std::nullopt;
+ }
+ 
+ std::vector<BoxChoice> BoxChoices(Profile* profile) {
+--- a/chrome/browser/ui/tabs/workspaces/workspace_containers.h
++++ b/chrome/browser/ui/tabs/workspaces/workspace_containers.h
+@@ -11,6 +11,7 @@
+ #include <vector>
+ 
+ #include "content/public/browser/storage_partition_config.h"
++#include "third_party/skia/include/core/SkColor.h"
+ 
+ class Profile;
+ 
+@@ -26,18 +27,31 @@ class SerializedNavigationEntry;
+ namespace workspaces {
+ 
+ // The partition of the box workspace `guid` names. Nothing when the
+-// Containers feature is off, the workspace has no box, or the id names no box
+-// the profile knows (Helium resolves deleted boxes still in use, too).
++// Containers feature is off, the workspace has no box, or the box is no
++// longer in Helium's list: a deleted box reads as no box at once, though
++// Helium still resolves it while pages use it (SpaceBoxId, step 3).
+ std::optional<content::StoragePartitionConfig> SpaceBox(Profile* profile,
+                                                         std::string_view guid);
+ 
+ // Keys `navigation`, a tab about to be added with chrome::AddRestoredTab(), to
+-// the box of workspace `guid`, so it opens there. `door` names the caller in
+-// the log line. Leaves `navigation` alone when SpaceBox() gives nothing.
+-void KeyToSpaceBox(Profile* profile,
+-                   std::string_view guid,
+-                   sessions::SerializedNavigationEntry& navigation,
+-                   std::string_view door);
++// the box it opens in. `own_box` is the box the page kept for itself where it
++// was saved (PinNode::box, ArchiveEntry::box): that box when Helium still
++// knows it, and no box for an empty one. Without one -- and for an own box
++// Helium has forgotten -- the box of workspace `guid` (SpaceBox; none for an
++// empty `guid`, as a favorite's). `door` names the caller in the log line.
++void KeyToBox(Profile* profile,
++              std::string_view guid,
++              const std::optional<std::string>& own_box,
++              sessions::SerializedNavigationEntry& navigation,
++              std::string_view door);
++
++// How the box of workspace `guid` looks on its chip: Helium's name and
++// colour for it. Nothing when SpaceBox() gives nothing.
++struct BoxLook {
++  std::u16string name;
++  SkColor color;
++};
++std::optional<BoxLook> SpaceBoxLook(Profile* profile, std::string_view guid);
+ 
+ // One box the Edit workspace bubble offers.
+ struct BoxChoice {
+--- /dev/null
++++ b/chrome/browser/ui/tabs/workspaces/workspace_guest.cc
+@@ -0,0 +1,148 @@
++// Copyright 2026 The Helium Authors
++// You can use, redistribute, and/or modify this source code under
++// the terms of the GPL-3.0 license that can be found in the LICENSE file.
++
++#include "chrome/browser/ui/tabs/workspaces/workspace_guest.h"
++
++#include <utility>
++
++#include "base/feature_list.h"
++#include "base/functional/callback.h"
++#include "base/strings/utf_string_conversions.h"
++#include "base/values.h"
++#include "brave/components/containers/content/browser/storage_partition_utils.h"
++#include "brave/components/containers/core/browser/pref_names.h"
++#include "brave/components/containers/core/common/features.h"
++#include "chrome/browser/ui/tabs/workspaces/workspace_prefs.h"
++#include "chrome/browser/ui/tabs/workspaces/workspace_session_data.h"
++#include "chrome/grit/generated_resources.h"
++#include "components/prefs/pref_change_registrar.h"
++#include "components/prefs/pref_service.h"
++#include "components/user_prefs/user_prefs.h"
++#include "content/public/browser/browser_context.h"
++#include "content/public/browser/web_contents.h"
++#include "ui/base/l10n/l10n_util.h"
++
++namespace workspaces {
++
++namespace {
++
++bool BoxesOn() {
++  return base::FeatureList::IsEnabled(containers::features::kContainers);
++}
++
++// The name a box's saved entry gives it; null for an entry of another shape.
++const std::string* NameIn(const base::Value& box) {
++  return box.is_dict() ? box.GetDict().FindString("name") : nullptr;
++}
++
++}  // namespace
++
++std::string BoxIdOf(content::WebContents* contents) {
++  return BoxesOn() ? containers::GetContainerIdForWebContents(contents)
++                   : std::string();
++}
++
++std::string SpaceBoxId(content::BrowserContext* context,
++                       std::string_view guid) {
++  if (!BoxesOn() || !context || context->IsOffTheRecord()) {
++    return std::string();
++  }
++  const PrefService* const prefs = user_prefs::UserPrefs::Get(context);
++  // Helium registers its list with its service; a profile without one has no
++  // boxes.
++  if (!prefs->FindPreference(containers::prefs::kContainersList) ||
++      !prefs->FindPreference(prefs::kHeliumWorkspacesList)) {
++    return std::string();
++  }
++  return prefs::ContainerInList(
++      prefs->GetDict(prefs::kHeliumWorkspacesList), guid,
++      prefs->GetList(containers::prefs::kContainersList));
++}
++
++std::optional<std::string> OwnBoxAsGuest(content::WebContents* contents,
++                                         std::string_view guid) {
++  if (!BoxesOn() || !contents ||
++      contents->GetBrowserContext()->IsOffTheRecord()) {
++    return std::nullopt;
++  }
++  std::string box = BoxIdOf(contents);
++  if (box == SpaceBoxId(contents->GetBrowserContext(), guid)) {
++    return std::nullopt;
++  }
++  return box;
++}
++
++std::u16string BoxName(content::BrowserContext* context, std::string_view id) {
++  if (id.empty()) {
++    return l10n_util::GetStringUTF16(IDS_HELIUM_WORKSPACE_NO_CONTAINER);
++  }
++  const PrefService* const prefs =
++      context ? user_prefs::UserPrefs::Get(context) : nullptr;
++  if (prefs && prefs->FindPreference(containers::prefs::kContainersList)) {
++    for (const base::Value& box :
++         prefs->GetList(containers::prefs::kContainersList)) {
++      const std::string* const box_id =
++          box.is_dict() ? box.GetDict().FindString("id") : nullptr;
++      if (const std::string* const name = NameIn(box);
++          name && box_id && *box_id == id) {
++        return base::UTF8ToUTF16(*name);
++      }
++    }
++  }
++  // A box deleted from the list while pages still use it: Helium keeps what
++  // it was, keyed by its id.
++  if (prefs &&
++      prefs->FindPreference(containers::prefs::kLocallyUsedContainers)) {
++    if (const base::Value* const used =
++            prefs->GetDict(containers::prefs::kLocallyUsedContainers)
++                .Find(id)) {
++      if (const std::string* const name = NameIn(*used)) {
++        return base::UTF8ToUTF16(*name);
++      }
++    }
++  }
++  return base::UTF8ToUTF16(id);
++}
++
++std::u16string BoxLine(content::BrowserContext* context, std::string_view id) {
++  return l10n_util::GetStringFUTF16(IDS_HELIUM_WORKSPACE_CONTAINER_LINE,
++                                    BoxName(context, id));
++}
++
++void WatchBoxList(content::BrowserContext* context,
++                  PrefChangeRegistrar* registrar,
++                  base::RepeatingClosure changed) {
++  PrefService* const prefs = user_prefs::UserPrefs::Get(context);
++  if (!BoxesOn() || !registrar->IsEmpty() ||
++      !prefs->FindPreference(containers::prefs::kContainersList)) {
++    return;
++  }
++  registrar->Init(prefs);
++  registrar->Add(containers::prefs::kContainersList, std::move(changed));
++}
++
++std::u16string TitleWithGuestBox(content::WebContents* contents,
++                                 bool favorite,
++                                 std::u16string title) {
++  // An empty title stays empty: the tab then shows its loading title
++  // (TabUIHelper::ShouldRenderLoadingTitle).
++  if (favorite || title.empty() || !BoxesOn()) {
++    return title;
++  }
++  // A tab with no tag is in no workspace's list (a little window's page,
++  // opened in the box of the workspace on screen): it is nobody's guest.
++  const std::string guid = WorkspaceGuidForTab(contents);
++  if (guid.empty()) {
++    return title;
++  }
++  const std::optional<std::string> box = OwnBoxAsGuest(contents, guid);
++  if (!box) {
++    return title;
++  }
++  return l10n_util::GetStringFUTF16(
++      IDS_HELIUM_WORKSPACE_GUEST_TITLE,
++      BoxName(contents->GetBrowserContext(), *box), std::move(title));
++}
++
++}  // namespace workspaces
+--- /dev/null
++++ b/chrome/browser/ui/tabs/workspaces/workspace_guest.h
+@@ -0,0 +1,73 @@
++// Copyright 2026 The Helium Authors
++// You can use, redistribute, and/or modify this source code under
++// the terms of the GPL-3.0 license that can be found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_TABS_WORKSPACES_WORKSPACE_GUEST_H_
++#define CHROME_BROWSER_UI_TABS_WORKSPACES_WORKSPACE_GUEST_H_
++
++#include <optional>
++#include <string>
++#include <string_view>
++
++#include "base/functional/callback_forward.h"
++
++class PrefChangeRegistrar;
++
++namespace content {
++class BrowserContext;
++class WebContents;
++}  // namespace content
++
++// Wish 9 step 3: a guest is a page outside its workspace's box (container)
++// -- a tab moved into a workspace with no box, one a box change left behind,
++// one opened with --container, a link from any of those. The fork never moves
++// a guest by itself; it names the guest's box in the tab's title and keeps
++// that box where the page is saved (a pinned row, the Archive).
++//
++// A leaf: boxes are read from the page and from Helium's prefs, never through
++// //brave/browser/containers, which depends on //chrome/browser/ui/tabs. So
++// the tab title (//chrome/browser/ui:tab_ui_helper) and ":workspaces" can
++// both depend on this, and it must never depend on ":workspaces".
++namespace workspaces {
++
++// The id of the box `contents`' page is in. Empty for no box, for a null
++// argument and when the Containers feature is off.
++std::string BoxIdOf(content::WebContents* contents);
++
++// The id of the box workspace `guid` names, while Helium's list holds it
++// (prefs::ContainerInList). Empty for none, in an incognito profile and when
++// the Containers feature is off.
++std::string SpaceBoxId(content::BrowserContext* context, std::string_view guid);
++
++// The box of `contents`' page when the page is a guest of workspace `guid`:
++// its id, or an empty string for a page in no box. Nothing when the page is
++// in the workspace's box -- every page is, with the Containers feature off.
++std::optional<std::string> OwnBoxAsGuest(content::WebContents* contents,
++                                         std::string_view guid);
++
++// What the box of id `id` is called: its name in Helium's list, else the
++// name Helium remembers of a deleted box still in use, else the id; "No
++// container" for an empty id.
++std::u16string BoxName(content::BrowserContext* context, std::string_view id);
++
++// "Container: <name>" for a tooltip (a workspace chip, a pinned row).
++std::u16string BoxLine(content::BrowserContext* context, std::string_view id);
++
++// `title`, with its box's name in front when `contents` is a guest of the
++// workspace it is tagged for: "Work · Inbox" (the owner's choice, 12-08). A
++// Favorite -- `favorite`, a Chromium-pinned tab -- is in every workspace and
++// never a guest (wish 9, choice 2).
++// `changed` runs whenever Helium's own list of boxes changes (a box renamed,
++// recoloured or deleted), for as long as `registrar` lives. Nothing with the
++// feature off, without the list, or for a registrar already watching.
++void WatchBoxList(content::BrowserContext* context,
++                  PrefChangeRegistrar* registrar,
++                  base::RepeatingClosure changed);
++
++std::u16string TitleWithGuestBox(content::WebContents* contents,
++                                 bool favorite,
++                                 std::u16string title);
++
++}  // namespace workspaces
++
++#endif  // CHROME_BROWSER_UI_TABS_WORKSPACES_WORKSPACE_GUEST_H_
+--- a/chrome/browser/ui/tabs/workspaces/workspace_pins.cc
++++ b/chrome/browser/ui/tabs/workspaces/workspace_pins.cc
+@@ -37,6 +37,7 @@ constexpr char kChildrenKey[] = "childre
+ constexpr char kUrlKey[] = "url";
+ constexpr char kCustomTitleKey[] = "custom_title";
+ constexpr char kLastActiveKey[] = "last_active";
++constexpr char kBoxKey[] = "box";
+ constexpr char kFolderType[] = "folder";
+ constexpr char kItemType[] = "item";
+ constexpr char kSplitType[] = "split";
+@@ -79,11 +80,28 @@ base::DictValue NodeToValue(const PinNod
+   if (!node.last_active.is_null()) {
+     dict.Set(kLastActiveKey, base::TimeToValue(node.last_active));
+   }
++  if (node.box) {
++    dict.Set(kBoxKey, *node.box);
++  }
+   return dict;
+ }
+ 
+ std::optional<std::vector<PinNode>> NodesFromValue(const base::ListValue& list);
+ 
++// Drops the own box of `node` and of all it holds -- with `only_no_box`,
++// only a kept "no box" (an empty one); true when one went.
++bool ForgetBoxes(PinNode& node, bool only_no_box) {
++  const bool forgot = node.box && (!only_no_box || node.box->empty());
++  if (forgot) {
++    node.box.reset();
++  }
++  bool any = forgot;
++  for (PinNode& child : node.children) {
++    any |= ForgetBoxes(child, only_no_box);
++  }
++  return any;
++}
++
+ // Strict about shape, lenient about optional fields: this file is only ever
+ // written by NodeToValue, so a node without its type, id or url means the file
+ // is not ours to trust, and the whole file is refused rather than written back
+@@ -150,6 +168,11 @@ std::optional<PinNode> NodeFromValue(con
+     }
+     node.last_active = *time;
+   }
++  // Only where a page opens: a box that is not a string reads as none kept,
++  // never a reason to refuse the file (as a folder's colour, E17b).
++  if (const std::string* box = dict->FindString(kBoxKey)) {
++    node.box = *box;
++  }
+   return node;
+ }
+ 
+@@ -668,6 +691,22 @@ bool PinStore::SetUrl(std::string_view i
+       }
+       Changed();
+       return true;
++    }
++  }
++  return false;
++}
++
++bool PinStore::ClearBoxes(std::string_view id, bool only_no_box) {
++  if (!loaded_ || read_only_) {
++    return false;
++  }
++  for (auto& [guid, roots] : tree_) {
++    if (PinNode* node = FindNode(roots, id)) {
++      if (!ForgetBoxes(*node, only_no_box)) {
++        return false;
++      }
++      Changed();
++      return true;
+     }
+   }
+   return false;
+--- a/chrome/browser/ui/tabs/workspaces/workspace_pins.h
++++ b/chrome/browser/ui/tabs/workspaces/workspace_pins.h
+@@ -70,6 +70,12 @@ struct PinNode {
+   std::string custom_title;
+   // When the item's page was last shown. Null for never.
+   base::Time last_active;
++  // Wish 9: the page's own box (a container id; empty = no box), kept only
++  // for a page pinned while it was a guest -- outside its workspace's box.
++  // Nothing for every other item, which opens in its workspace's box. An
++  // older build ignores the key and drops it at its next write: the file's
++  // version stays 2.
++  std::optional<std::string> box;
+ 
+   bool operator==(const PinNode&) const = default;
+ };
+@@ -280,6 +286,14 @@ class PinStore : public base::SupportsUs
+   // which the next load would refuse. Whether `url` is a page worth keeping
+   // is the caller's question: the store is //base only.
+   bool SetUrl(std::string_view id, std::string url, std::string title);
++  // Wish 9: forgets the own box of every item row `id` stands for -- an
++  // item, a split's two pages, all a folder holds -- so they open in their
++  // workspace's box again. For a row moved into a workspace that has a box;
++  // into one with none, `only_no_box` forgets just a kept "no box", which
++  // is that workspace's own.
++  // False, and nothing is written, for Remove's reasons and when no item
++  // kept one.
++  bool ClearBoxes(std::string_view id, bool only_no_box = false);
+   // Puts the rows of folder `id` in `less`'s order (C17, "Sort by name"), one
+   // level: what a sub-folder holds keeps its own order. Stable, so rows
+   // `less` cannot tell apart keep theirs. False for Remove's reasons and for
+--- a/chrome/browser/ui/tabs/workspaces/workspace_pins_unittest.cc
++++ b/chrome/browser/ui/tabs/workspaces/workspace_pins_unittest.cc
+@@ -254,6 +254,33 @@ TEST(WorkspacePinsTest, AnEmojiRoundTrip
+   EXPECT_EQ(FirstFolder(*loose)->emoji, "");
+ }
+ 
++// Wish 9 step 3: an item's own box, written only when one was kept, read
++// loosely, and forgotten for a whole row by ClearBoxes' rule.
++TEST(WorkspacePinsTest, ABoxRoundTripsAndNoneIsNotWritten) {
++  PinTree tree = SampleTree();
++  PinNode& item = tree["default"][0];
++  ASSERT_EQ(item.type, PinNode::Type::kItem);
++  item.box = "box-1";
++  EXPECT_EQ(PinTreeFromValue(PinTreeToValue(tree)), tree);
++  item.box = "";
++  base::DictValue value = PinTreeToValue(tree);
++  EXPECT_EQ(PinTreeFromValue(value), tree);
++
++  base::ListValue* roots = value.FindListByDottedPath("workspaces.default");
++  ASSERT_TRUE(roots && !roots->empty());
++  EXPECT_TRUE((*roots)[0].GetDict().Find("box"));
++  const base::DictValue plain = PinTreeToValue(SampleTree());
++  EXPECT_FALSE((*plain.FindListByDottedPath("workspaces.default"))[0]
++                   .GetDict()
++                   .Find("box"));
++
++  // Not text: no box kept, and the file still loads.
++  (*roots)[0].GetDict().Set("box", 5);
++  const std::optional<PinTree> loose = PinTreeFromValue(value);
++  ASSERT_TRUE(loose);
++  EXPECT_EQ(loose->at("default")[0].box, std::nullopt);
++}
++
+ // C16: what an emoji box keeps -- one character as the user sees it, so a
+ // flag (two code points) and a family (a ZWJ sequence) stay whole.
+ TEST(WorkspacePinsTest, FirstGraphemeKeepsOneWholeCharacter) {
+--- a/chrome/browser/ui/tabs/workspaces/workspace_prefs.cc
++++ b/chrome/browser/ui/tabs/workspaces/workspace_prefs.cc
+@@ -539,6 +539,48 @@ bool WriteWorkspaces(PrefService* prefs,
+   return true;
+ }
+ 
++std::string ContainerInList(const base::DictValue& workspaces,
++                            std::string_view guid,
++                            const base::ListValue& boxes) {
++  const base::ListValue* const list = workspaces.FindList(kItemsKey);
++  if (!list ||
++      workspaces.FindInt(kSchemaVersionKey).value_or(-1) != kSchemaVersion) {
++    return std::string();
++  }
++  // The first entry of a guid is the workspace, as in ParseWorkspaces.
++  const base::DictValue* named = nullptr;
++  const base::DictValue* fallback = nullptr;
++  for (const base::Value& element : *list) {
++    const base::DictValue* const entry = element.GetIfDict();
++    const std::string* const entry_guid =
++        entry ? entry->FindString(kGuidKey) : nullptr;
++    if (!entry_guid) {
++      continue;
++    }
++    if (*entry_guid == guid) {
++      named = entry;
++      break;
++    }
++    if (!fallback && *entry_guid == kDefaultWorkspaceGuid) {
++      fallback = entry;
++    }
++  }
++  const base::DictValue* const workspace = named ? named : fallback;
++  const std::string* const container =
++      workspace ? workspace->FindString(kContainerKey) : nullptr;
++  if (!container || container->empty()) {
++    return std::string();
++  }
++  for (const base::Value& box : boxes) {
++    const std::string* const id =
++        box.is_dict() ? box.GetDict().FindString("id") : nullptr;
++    if (id && *id == *container) {
++      return *container;
++    }
++  }
++  return std::string();
++}
++
+ std::vector<WorkspaceEntry> GetWorkspaces(const PrefService* prefs) {
+   return prefs ? ParseWorkspaces(prefs->GetDict(kHeliumWorkspacesList))
+                : DefaultOnly();
+--- a/chrome/browser/ui/tabs/workspaces/workspace_prefs.h
++++ b/chrome/browser/ui/tabs/workspaces/workspace_prefs.h
+@@ -387,6 +387,19 @@ bool WriteWorkspaces(PrefService* prefs,
+ // PrefService it declines to assume is non-null.
+ std::vector<WorkspaceEntry> GetWorkspaces(const PrefService* prefs);
+ 
++// Wish 9: the box (container id) workspace `guid` names in `workspaces` --
++// kHeliumWorkspacesList's own value -- when `boxes`, Helium's
++// helium.containers.list, still holds a box of that id. Empty for no box,
++// for a box that left Helium's list (it reads as no box), and for a value
++// this build cannot read. A `guid` that names no workspace is answered for
++// the default workspace, where such a tab is drawn (ResolveTabGuid).
++//
++// Reads the stored value as it is, never through ParseWorkspaces: it is
++// asked for every tab title drawn.
++std::string ContainerInList(const base::DictValue& workspaces,
++                            std::string_view guid,
++                            const base::ListValue& boxes);
++
+ // The same list with only the guids, which is what RelativeWorkspaceGuid
+ // consumes.
+ std::vector<std::string> GetWorkspaceGuids(const PrefService* prefs);
+--- a/chrome/browser/ui/tabs/workspaces/workspace_prefs_unittest.cc
++++ b/chrome/browser/ui/tabs/workspaces/workspace_prefs_unittest.cc
+@@ -1085,6 +1085,34 @@ TEST(WorkspaceWriteTest, ContainerRoundT
+           kContainerKey));
+ }
+ 
++// Wish 9 step 3: a workspace's box counts only while Helium's list has it.
++TEST(WorkspaceWriteTest, ContainerInListNeedsTheBoxInHeliumsList) {
++  std::vector<WorkspaceEntry> e = TwoWorkspaces();
++  e = SetWorkspaceContainer(std::move(e), "work", "box-1");
++  const base::DictValue dict = SerializeWorkspaces(e);
++  base::ListValue boxes;
++  boxes.Append(base::DictValue().Set("id", "box-0").Set("name", "Zero"));
++  boxes.Append(base::DictValue().Set("id", "box-1").Set("name", "One"));
++
++  EXPECT_EQ("box-1", ContainerInList(dict, "work", boxes));
++  // The default workspace names none, and a tag of no workspace is the
++  // default workspace's.
++  EXPECT_EQ("", ContainerInList(dict, kDefaultWorkspaceGuid, boxes));
++  EXPECT_EQ("", ContainerInList(dict, "gone", boxes));
++  const base::DictValue boxed_default = SerializeWorkspaces(
++      SetWorkspaceContainer(e, kDefaultWorkspaceGuid, "box-0"));
++  EXPECT_EQ("box-0", ContainerInList(boxed_default, "gone", boxes));
++  EXPECT_EQ("box-0", ContainerInList(boxed_default, "", boxes));
++
++  // A box deleted from Helium's list reads as no box.
++  boxes.erase(boxes.begin() + 1);
++  EXPECT_EQ("", ContainerInList(dict, "work", boxes));
++  // Neither a list of the wrong shape nor a value of another version.
++  boxes.Append("box-1");
++  EXPECT_EQ("", ContainerInList(dict, "work", boxes));
++  EXPECT_EQ("", ContainerInList(base::DictValue(), "work", boxes));
++}
++
+ TEST(WorkspacePrefsTest, AnImportFindsItsWorkspaceByArcSpaceNotTitle) {
+   std::vector<WorkspaceEntry> e = TwoWorkspaces();  // "work", titled Work
+   e = AddWorkspace(std::move(e), "job", "Job");
+--- a/chrome/browser/ui/tabs/workspaces/workspace_service.cc
++++ b/chrome/browser/ui/tabs/workspaces/workspace_service.cc
+@@ -40,6 +40,7 @@
+ #include "chrome/browser/ui/tabs/tab_strip_user_gesture_details.h"
+ #include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
+ #include "chrome/browser/ui/tabs/workspaces/workspace_archive.h"
++#include "chrome/browser/ui/tabs/workspaces/workspace_guest.h"
+ #include "chrome/browser/ui/tabs/workspaces/workspace_pins.h"
+ #include "chrome/browser/ui/tabs/workspaces/workspace_prefs.h"
+ #include "chrome/browser/ui/tabs/workspaces/workspace_session_data.h"
+@@ -208,6 +209,16 @@ bool AddToArchive(BrowserWindowInterface
+   if (entry.workspace.empty()) {
+     entry.workspace = kDefaultWorkspaceGuid;
+   }
++  // Wish 9 step 3: a page the owner put in a box by hand comes back in it --
++  // a favorite in a box, and a guest (also one in no box). Every other page
++  // keeps none, and Restore opens it in its workspace's box.
++  if (entry.favorite) {
++    if (std::string box = BoxIdOf(contents); !box.empty()) {
++      entry.box = std::move(box);
++    }
++  } else {
++    entry.box = OwnBoxAsGuest(contents, entry.workspace);
++  }
+   entry.reason = reason;
+   entry.archived_at = base::Time::Now();
+   entry.last_active = contents->GetLastActiveTime();
+--- a/chrome/browser/ui/tabs/workspaces/workspaces_strings.grdp
++++ b/chrome/browser/ui/tabs/workspaces/workspaces_strings.grdp
+@@ -459,6 +459,15 @@
+   <message name="IDS_HELIUM_WORKSPACE_EDIT_NO_CONTAINER" desc="First item of the Container drop-down in the Edit workspace bubble: new tabs in this workspace open in no container.">
+     None
+   </message>
++  <message name="IDS_HELIUM_WORKSPACE_NO_CONTAINER" desc="What a page in no container is said to be in, where a container's name would stand: in front of the title of a tab that is outside its workspace's container, and in the tooltip line that names a container.">
++    No container
++  </message>
++  <message name="IDS_HELIUM_WORKSPACE_GUEST_TITLE" desc="Title of a tab that is in another container than the one its workspace uses: the container's name, a middle dot, then the page's own title.">
++    <ph name="CONTAINER">$1<ex>Work</ex></ph> · <ph name="TITLE">$2<ex>Inbox</ex></ph>
++  </message>
++  <message name="IDS_HELIUM_WORKSPACE_CONTAINER_LINE" desc="Line of a tooltip, under the name of a workspace or of a pinned page: the container its pages open in.">
++    Container: <ph name="CONTAINER">$1<ex>Work</ex></ph>
++  </message>
+   <message name="IDS_HELIUM_WORKSPACE_EDIT_CONTAINER_RELOADS" desc="Line under the Container drop-down of the Edit workspace bubble, after another container is picked for a workspace with open pages: how many of its open pages reload in the new container if the change goes ahead. Sleeping pages switch without loading, so are not counted.">
+     {NUM_TABS, plural,
+      =1 {1 open page reloads in the new container. What it holds now, like typed text, is lost.}
+--- a/chrome/browser/ui/views/tabs/tab/BUILD.gn
++++ b/chrome/browser/ui/views/tabs/tab/BUILD.gn
+@@ -65,6 +65,10 @@ source_set("impl") {
+     "//chrome/browser/ui/tabs:tab_menu",
+     "//chrome/browser/ui/tabs/alert:tab_alert",
+     "//chrome/browser/ui/tabs/saved_tab_groups",
++
++    # Helium Workspaces (wish 9 step 3): a guest's box in its row's
++    # accessible name (tab_accessibility.cc). A leaf.
++    "//chrome/browser/ui/tabs/workspaces:guest",
+     "//chrome/browser/ui/user_education",
+     "//chrome/browser/ui/views:dotted_icon",
+     "//chrome/browser/ui/views/frame",
+--- a/chrome/browser/ui/views/tabs/tab/tab_accessibility.cc
++++ b/chrome/browser/ui/views/tabs/tab/tab_accessibility.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "chrome/browser/ui/views/tabs/tab/tab_accessibility.h"
+ 
++#include <utility>
++
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/location_bar/location_bar.h"
+ #include "chrome/browser/ui/performance_controls/tab_resource_usage_tab_helper.h"
+@@ -12,6 +14,7 @@
+ #include "chrome/browser/ui/tabs/tab_data.h"
+ #include "chrome/browser/ui/tabs/tab_group_model.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/browser/ui/tabs/workspaces/workspace_guest.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+ #include "chrome/browser/ui/views/frame/tab_strip_region_view.h"
+ #include "chrome/browser/ui/views/permissions/chip/chip_controller.h"
+@@ -103,6 +106,13 @@ std::u16string GetAccessibleTabLabel(con
+       is_for_tab ? controller->GetTitleForTab(tab->GetHandle())
+                  : controller->GetWindowTitleForTab(tab->GetHandle());
+ 
++  // Helium Workspaces (wish 9 step 3): a guest's row names its container
++  // to a screen reader too, as its drawn title does (TabUIHelper::GetTitle).
++  if (is_for_tab) {
++    title = workspaces::TitleWithGuestBox(tab->GetContents(), tab->IsPinned(),
++                                          std::move(title));
++  }
++
+   if (const std::optional<split_tabs::SplitTabId> split = tab->GetSplit()) {
+     if (!tab_strip_model->ContainsSplit(split.value())) {
+       // This can happen when a split tab is in the process of being closed and
+--- a/chrome/browser/ui/views/tabs/vertical/BUILD.gn
++++ b/chrome/browser/ui/views/tabs/vertical/BUILD.gn
+@@ -143,6 +143,10 @@ source_set("impl") {
+     # only this, ":box_swap" and the navigator reach Helium's containers code.
+     "//chrome/browser/ui/tabs/workspaces:containers",
+     "//chrome/browser/ui/tabs/workspaces:emoji",
++
++    # Wish 9 step 3: the box a page is in and a guest's own box, for the
++    # pinned rows and the link preview. A leaf.
++    "//chrome/browser/ui/tabs/workspaces:guest",
+     "//chrome/browser/ui/tabs/workspaces:pins",
+     "//components/favicon/content",
+     "//components/favicon/core",
+--- a/chrome/browser/ui/views/tabs/vertical/workspace_arc_importer.cc
++++ b/chrome/browser/ui/views/tabs/vertical/workspace_arc_importer.cc
+@@ -137,8 +137,8 @@ content::WebContents* AddSleepingTab(Bro
+   // Wish 9: an import into a workspace that already has a box lands in it.
+   // A pinned (Favorites) tab stays as it is.
+   if (!pin) {
+-    workspaces::KeyToSpaceBox(window->GetProfile(), guid, navigation,
+-                              "Arc import");
++    workspaces::KeyToBox(window->GetProfile(), guid, std::nullopt, navigation,
++                         "Arc import");
+   }
+   if (!tab.custom_title.empty()) {
+     extra_data[workspaces::kCustomTitleExtraDataKey] = tab.custom_title;
+--- a/chrome/browser/ui/views/tabs/vertical/workspace_archive_view.cc
++++ b/chrome/browser/ui/views/tabs/vertical/workspace_archive_view.cc
+@@ -1212,11 +1212,13 @@ content::WebContents* Reopen(BrowserWind
+   std::map<std::string, std::string> extra_data;
+   if (!favorite) {
+     extra_data[workspaces::kWorkspaceExtraDataKey] = guid;
+-    // Wish 9: back in the workspace's box, if it has one. A Favorite stays
+-    // as it is: the Archive does not yet remember a page's own box (step 3).
+-    workspaces::KeyToSpaceBox(browser->GetProfile(), guid, navigation,
+-                              "Archive");
+   }
++  // Wish 9: back in the box the page kept for itself (a guest's, a
++  // favorite's: step 3), else in the workspace's box, if it has one. A
++  // favorite is in every workspace, so it takes none's.
++  workspaces::KeyToBox(browser->GetProfile(),
++                       favorite ? std::string_view() : std::string_view(guid),
++                       entry.box, navigation, "Archive");
+   if (!entry.custom_title.empty()) {
+     extra_data[workspaces::kCustomTitleExtraDataKey] = entry.custom_title;
+   }
+--- a/chrome/browser/ui/views/tabs/vertical/workspace_edit_bubble_view.cc
++++ b/chrome/browser/ui/views/tabs/vertical/workspace_edit_bubble_view.cc
+@@ -392,12 +392,9 @@ WorkspaceEditBubbleView::WorkspaceEditBu
+     items.emplace_back(
+         l10n_util::GetStringUTF16(IDS_HELIUM_WORKSPACE_EDIT_NO_CONTAINER));
+     box_ids_.emplace_back();
+-    // A box gone from the list but still named here shows blank, and stays
+-    // until another is picked.
+-    std::optional<size_t> selected;
+-    if (entry.container_id.empty()) {
+-      selected = 0;
+-    }
++    // A box gone from Helium's list but still named here reads as no box
++    // (SpaceBoxId), so it shows None (step 3).
++    size_t selected = 0;
+     for (workspaces::BoxChoice& box : boxes) {
+       if (box.id == entry.container_id) {
+         selected = box_ids_.size();
+@@ -411,6 +408,14 @@ WorkspaceEditBubbleView::WorkspaceEditBu
+         l10n_util::GetStringUTF16(IDS_HELIUM_WORKSPACE_EDIT_CONTAINER));
+     box_picker_->SetSelectedIndex(selected);
+     box_index_ = selected;
++    // The id of such a box is forgotten, or the box would come back by
++    // itself if Helium's list ever held that id again. Posted: the write
++    // rebuilds the rail's chips, and this bubble is still being made.
++    if (selected == 0 && !entry.container_id.empty()) {
++      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++          FROM_HERE, base::BindOnce(&WorkspaceEditBubbleView::ForgetGoneBox,
++                                    weak_factory_.GetWeakPtr()));
++    }
+     box_picker_->SetCallback(base::BindRepeating(
+         &WorkspaceEditBubbleView::OnBoxPicked, base::Unretained(this)));
+ 
+@@ -519,6 +524,15 @@ void WorkspaceEditBubbleView::OnThemeCha
+   UpdateChoices();
+ }
+ 
++void WorkspaceEditBubbleView::ForgetGoneBox() {
++  if (workspaces::WorkspaceService* const service =
++          workspaces::WorkspaceService::From(browser_)) {
++    service->SetWorkspaceContainer(guid_, std::string());
++    LOG(INFO) << "[workspaces] box: workspace '" << guid_
++              << "' forgot a box Helium no longer lists";
++  }
++}
++
+ // The writes below run inside the Container drop-down's or its Reload
+ // button's, a swatch's or a preset's own event, which is safe here and only
+ // here: the write rebuilds the rail's chips, and these controls are this
+--- a/chrome/browser/ui/views/tabs/vertical/workspace_edit_bubble_view.h
++++ b/chrome/browser/ui/views/tabs/vertical/workspace_edit_bubble_view.h
+@@ -131,6 +131,8 @@ class WorkspaceEditBubbleView : public v
+   // Wish 9: the box picked in the Container drop-down. Step 2: applied at
+   // once when no awake page would reload, else asked first (ShowBoxConfirm).
+   void OnBoxPicked();
++  // Clears the stored id of a box that left Helium's list (step 3).
++  void ForgetGoneBox();
+   // Wish 9 step 2: the confirm under the drop-down, for `awake` pages; 0
+   // hides it.
+   void ShowBoxConfirm(int awake);
+--- a/chrome/browser/ui/views/tabs/vertical/workspace_link_preview.cc
++++ b/chrome/browser/ui/views/tabs/vertical/workspace_link_preview.cc
+@@ -27,6 +27,7 @@
+ #include "chrome/browser/ui/tabs/public/tab_features.h"
+ #include "chrome/browser/ui/tabs/tab_enums.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/browser/ui/tabs/workspaces/workspace_guest.h"
+ #include "chrome/browser/ui/tabs/workspaces/workspace_service.h"
+ #include "chrome/browser/ui/tabs/workspaces/workspace_stamping.h"
+ #include "chrome/browser/ui/tabs/workspaces/workspace_tab_data.h"
+@@ -41,6 +42,9 @@
+ #include "content/public/browser/navigation_throttle_registry.h"
+ #include "content/public/browser/page_navigator.h"
+ #include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/security_principal.h"
++#include "content/public/browser/site_instance.h"
++#include "content/public/browser/storage_partition_config.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/browser/web_contents_delegate.h"
+ #include "content/public/browser/web_contents_observer.h"
+@@ -265,8 +269,25 @@ WorkspaceLinkPreview::WorkspaceLinkPrevi
+       Profile::FromBrowserContext(tab->GetContents()->GetBrowserContext());
+ 
+   // Bare, as the payment handler's page is (see the header).
+-  contents_ =
+-      content::WebContents::Create(content::WebContents::CreateParams(profile));
++  content::WebContents::CreateParams create(profile);
++  // Wish 9 step 3: in the box (container) of the page whose link it is, as a
++  // tab that link opened would be -- a box is fixed when the contents are
++  // made (tab_util.cc), so "Open as tab" keeps it too.
++  if (const std::string box = workspaces::BoxIdOf(tab->GetContents());
++      !box.empty()) {
++    const content::StoragePartitionConfig& partition =
++        tab->GetContents()
++            ->GetSiteInstance()
++            ->GetSecurityPrincipal()
++            .GetStoragePartitionConfig();
++    create.site_instance =
++        content::SiteInstance::CreateForFixedStoragePartition(
++            profile,
++            content::SiteInstance::ShouldAssignSiteForURL(url) ? url : GURL(),
++            partition);
++    LOG(INFO) << "[workspaces] box: link preview opens in '" << box << "'";
++  }
++  contents_ = content::WebContents::Create(create);
+   contents_->SetDelegate(this);
+   Observe(contents_.get());
+   // Helium's WebRTC address policy and the accept-languages: every page gets
+--- a/chrome/browser/ui/views/tabs/vertical/workspace_little_window.cc
++++ b/chrome/browser/ui/views/tabs/vertical/workspace_little_window.cc
+@@ -14,11 +14,13 @@
+ #include "chrome/app/vector_icons/vector_icons.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/browser_commands.h"
+-#include "chrome/browser/ui/browser_tabstrip.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/browser_window/public/create_browser_window.h"
+ #include "chrome/browser/ui/browser_window/public/profile_browser_collection.h"
++#include "chrome/browser/ui/navigator/browser_navigator.h"
++#include "chrome/browser/ui/navigator/browser_navigator_params.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/browser/ui/tabs/workspaces/workspace_containers.h"
+ #include "chrome/browser/ui/tabs/workspaces/workspace_prefs.h"
+ #include "chrome/browser/ui/tabs/workspaces/workspace_service.h"
+ #include "chrome/browser/ui/tabs/workspaces/workspace_stamping.h"
+@@ -34,6 +36,7 @@
+ #include "ui/base/base_window.h"
+ #include "ui/base/l10n/l10n_util.h"
+ #include "ui/base/page_transition_types.h"
++#include "ui/base/window_open_disposition.h"
+ #include "ui/display/display.h"
+ #include "ui/display/screen.h"
+ #include "ui/gfx/geometry/rect.h"
+@@ -119,7 +122,25 @@ bool MaybeOpenLittleWindow(Profile* prof
+     view->toolbar()->AddChildView(std::move(button));
+   }
+ 
+-  chrome::AddSelectedTabWithURL(popup, url, ui::PAGE_TRANSITION_AUTO_TOPLEVEL);
++  // chrome::AddSelectedTabWithURL, with one field more. Wish 9 step 3: the
++  // page opens in the box of the workspace the main window shows (the owner,
++  // 12-08), as a link from another app opened as a tab there does (step 1);
++  // no main window, no box. The navigator's own hook skips a new window's
++  // first tab.
++  NavigateParams navigate(popup, url, ui::PAGE_TRANSITION_AUTO_TOPLEVEL);
++  navigate.disposition = WindowOpenDisposition::kNewForegroundTab;
++  navigate.web_app_navigation_data.emplace();
++  navigate.web_app_navigation_data->SetNavigationCapturingForceOff(true);
++  if (service && service->IsEnabled()) {
++    navigate.storage_partition_config =
++        SpaceBox(profile, service->active_guid());
++    if (navigate.storage_partition_config) {
++      LOG(INFO) << "[workspaces] box: little window opens in '"
++                << navigate.storage_partition_config->partition_name()
++                << "' (workspace '" << service->active_guid() << "')";
++    }
++  }
++  Navigate(&navigate);
+   popup->GetWindow()->SetBounds(initial);
+   popup->GetWindow()->Show();
+   LOG(INFO) << "[workspaces] little window: opened window "
+--- a/chrome/browser/ui/views/tabs/vertical/workspace_pinned_section_view.cc
++++ b/chrome/browser/ui/views/tabs/vertical/workspace_pinned_section_view.cc
+@@ -47,6 +47,7 @@
+ #include "chrome/browser/ui/tabs/workspaces/workspace_box_swap.h"
+ #include "chrome/browser/ui/tabs/workspaces/workspace_containers.h"
+ #include "chrome/browser/ui/tabs/workspaces/workspace_emoji.h"
++#include "chrome/browser/ui/tabs/workspaces/workspace_guest.h"
+ #include "chrome/browser/ui/tabs/workspaces/workspace_prefs.h"
+ #include "chrome/browser/ui/tabs/workspaces/workspace_service.h"
+ #include "chrome/browser/ui/tabs/workspaces/workspace_session_data.h"
+@@ -1338,6 +1339,11 @@ class PinRow : public views::LabelButton
+       for (const PinNode* const page : pages) {
+         lines.push_back(RowText(*page));
+         lines.push_back(base::UTF8ToUTF16(page->url));
++        // Wish 9 step 3: a page pinned as a guest names its box here. Not in
++        // the row's text, which is its name (the checks press a row by it).
++        if (page->box) {
++          lines.push_back(workspaces::BoxLine(profile, *page->box));
++        }
+       }
+       SetTooltipText(folder_ ? RowText(node) : base::JoinString(lines, u"\n"));
+     }
+@@ -3500,10 +3506,10 @@ void WorkspacePinnedSectionView::OpenIte
+   if (!guid.empty()) {
+     extra_data[workspaces::kWorkspaceExtraDataKey] = std::string(guid);
+   }
+-  // Wish 9: in the workspace's box, if it has one. Favorites have no
+-  // workspace, so they stay as they are.
+-  workspaces::KeyToSpaceBox(browser->GetProfile(), guid, navigation,
+-                            "pinned page");
++  // Wish 9: in the box the item kept for itself (pinned as a guest, step
++  // 3), else in the workspace's box, if it has one.
++  workspaces::KeyToBox(browser->GetProfile(), guid, item.box, navigation,
++                       "pinned page");
+   // Appended: the session service re-records every tab after an insert point
+   // (E14c), and where a hidden tab sits does not matter. Unpin moves it from
+   // here, still linked, so the list does not scroll to it (E15d).
+@@ -3735,6 +3741,7 @@ void WorkspacePinnedSectionView::DeleteR
+     entry.title = item->title;
+     entry.custom_title = item->custom_title;
+     entry.last_active = item->last_active;
++    entry.box = item->box;
+     entries.push_back(std::move(entry));
+   }
+   // Their open pages close with them, the page in front LAST, as Close all
+@@ -3860,6 +3867,16 @@ void WorkspacePinnedSectionView::MoveRow
+                  << "' to workspace '" << guid << "'";
+     return;
+   }
++  // Wish 9 step 3: a workspace with a box holds only its own box (choice 3),
++  // so a row moved into one forgets the box it kept as a guest; into one
++  // with none, only a kept "no box", which is no guest there.
++  if (store_->ClearBoxes(
++          id, /*only_no_box=*/workspaces::SpaceBoxId(browser_->GetProfile(),
++                                                     guid)
++                  .empty())) {
++    LOG(INFO) << "[workspaces] box: pinned row '" << id
++              << "' forgot its own box (moved to workspace '" << guid << "')";
++  }
+   // The pages follow their rows, as a Today tab moves (the owner): pinned
+   // pages and hidden ones too, which MoveTabsToWorkspace skips (B1).
+   // Wish 9 step 2: into that workspace's box too.
+@@ -4150,6 +4167,9 @@ void WorkspacePinnedSectionView::PinTabs
+       item.custom_title = workspaces::CustomTitleForTab(contents);
+       // C16 (D3): a Today tab pinned keeps its emoji.
+       item.emoji = workspaces::EmojiForTab(contents);
++      // Wish 9 step 3: a guest pinned stays a guest -- its row opens it in
++      // its own box again, not in the workspace's.
++      item.box = workspaces::OwnBoxAsGuest(contents, service->active_guid());
+     }
+     if (pages.size() == 2) {
+       row.type = PinNode::Type::kSplit;
+--- a/chrome/browser/ui/views/tabs/vertical/workspace_rail_view.cc
++++ b/chrome/browser/ui/views/tabs/vertical/workspace_rail_view.cc
+@@ -56,6 +56,8 @@
+ #include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
+ #include "chrome/browser/ui/tabs/workspaces/workspace_archive.h"
+ #include "chrome/browser/ui/tabs/workspaces/workspace_box_swap.h"
++#include "chrome/browser/ui/tabs/workspaces/workspace_containers.h"
++#include "chrome/browser/ui/tabs/workspaces/workspace_guest.h"
+ #include "chrome/browser/ui/tabs/workspaces/workspace_pins.h"
+ #include "chrome/browser/ui/tabs/workspaces/workspace_prefs.h"
+ #include "chrome/browser/ui/tabs/workspaces/workspace_service.h"
+@@ -196,6 +198,8 @@ constexpr int kBadgeDiscSize = 14;
+ constexpr int kBadgeIconSize = 12;
+ // C33: the woken tab's dot, inside the badge's disc.
+ constexpr int kWokenDotSize = 8;
++// Wish 9 step 3: the dot of a workspace's box, in a chip's top right corner.
++constexpr int kBoxDotSize = 8;
+ 
+ // C4: a drop's marks, as thick as the pinned section's -- the ring a chip
+ // draws while a drop on it would move there, and the line between two chips
+@@ -745,24 +749,25 @@ class WorkspaceChip : public WorkspaceRa
+     badge_ = alert;
+     woken_dot_ = woken;
+     badge_line_ = std::move(line);
+-    const bool badged = badge_ || woken_dot_;
+-    SetTooltipText(badged ? base::StrCat({name_, u"\n", badge_line_}) : name_);
+-    // A new tooltip renames a button whose name was its old tooltip
+-    // (Button::OnTooltipTextChanged), and the hands-free scripts press a chip
+-    // by its workspace's exact name (B6): the name is put back, and the line
+-    // is the description, which a screen reader says after it.
+-    GetViewAccessibility().SetName(name_);
+-    if (badged) {
+-      GetViewAccessibility().SetDescription(badge_line_);
+-    } else {
+-      GetViewAccessibility().RemoveDescription();
+-    }
++    UpdateTooltip();
+     if (badge_changed) {
+       SchedulePaint();
+     }
+     return badge_changed;
+   }
+ 
++  // Wish 9 step 3: the workspace's box (container) -- a dot of `color`,
++  // Helium's colour for the box, in the top right corner (the badge has the
++  // bottom right), and `line`, "Container: <name>", under the name in the
++  // tooltip. Set once, when the bar makes the chip: a change of the
++  // workspace list makes the chips again.
++  void SetBox(SkColor color, std::u16string line) {
++    box_color_ = SkColorSetA(color, SK_AlphaOPAQUE);
++    box_line_ = std::move(line);
++    UpdateTooltip();
++    SchedulePaint();
++  }
++
+   // Resolved here and never in the constructor: a view has no ColorProvider
+   // until it is in a widget. Called again by OnThemeChanged and, through the
+   // rail, whenever the window's active state changes, which is not a theme
+@@ -807,7 +812,8 @@ class WorkspaceChip : public WorkspaceRa
+   void PaintChildren(const views::PaintInfo& info) override {
+     WorkspaceRailButton::PaintChildren(info);
+     const ui::ColorProvider* const provider = GetColorProvider();
+-    if ((!badge_ && !woken_dot_ && !drop_target_) || !provider) {
++    if ((!badge_ && !woken_dot_ && !drop_target_ && !box_color_) ||
++        !provider) {
+       return;
+     }
+     ui::PaintRecorder recorder(info.context(), size());
+@@ -831,6 +837,17 @@ class WorkspaceChip : public WorkspaceRa
+           bounds, WorkspaceRailView::kChipRadius - kDropLineThickness / 2.0f,
+           ring);
+     }
++    // Wish 9 step 3: the box's dot, a hole in the symbol like the badge's.
++    if (box_color_) {
++      const gfx::Point centre(width() - kBoxDotSize / 2 - 1,
++                              kBoxDotSize / 2 + 1);
++      cc::PaintFlags dot;
++      dot.setAntiAlias(true);
++      dot.setColor(provider->GetColor(kColorToolbar));
++      canvas->DrawCircle(centre, kBoxDotSize / 2 + 1, dot);
++      dot.setColor(*box_color_);
++      canvas->DrawCircle(centre, kBoxDotSize / 2, dot);
++    }
+     if (!badge_ && !woken_dot_) {
+       return;
+     }
+@@ -864,6 +881,31 @@ class WorkspaceChip : public WorkspaceRa
+   }
+ 
+  private:
++  // The name, then the box's line, then the badge's, each on its own line.
++  // A new tooltip renames a button whose name was its old tooltip
++  // (Button::OnTooltipTextChanged), and the hands-free scripts press a chip
++  // by its workspace's exact name (B6): the name is put back, and the other
++  // lines are the description, which a screen reader says after it.
++  void UpdateTooltip() {
++    std::vector<std::u16string> lines;
++    if (!box_line_.empty()) {
++      lines.push_back(box_line_);
++    }
++    if (badge_ || woken_dot_) {
++      lines.push_back(badge_line_);
++    }
++    const std::u16string description = base::JoinString(lines, u"\n");
++    SetTooltipText(description.empty()
++                       ? name_
++                       : base::StrCat({name_, u"\n", description}));
++    GetViewAccessibility().SetName(name_);
++    if (description.empty()) {
++      GetViewAccessibility().RemoveDescription();
++    } else {
++      GetViewAccessibility().SetDescription(description);
++    }
++  }
++
+   int color_ = workspaces::prefs::kGreyColor;
+   raw_ptr<const gfx::VectorIcon> icon_ = nullptr;
+   bool tint_text_ = false;
+@@ -873,6 +915,8 @@ class WorkspaceChip : public WorkspaceRa
+   std::optional<tabs::TabAlert> badge_;
+   bool woken_dot_ = false;
+   std::u16string badge_line_;
++  std::optional<SkColor> box_color_;
++  std::u16string box_line_;
+ };
+ 
+ BEGIN_METADATA(WorkspaceChip)
+@@ -1161,6 +1205,12 @@ void WorkspaceRailView::AddedToWidget()
+     workspace_list_changed_subscription_ =
+         service->RegisterWorkspaceListChangedCallback(base::BindRepeating(
+             &WorkspaceRailView::Rebuild, base::Unretained(this)));
++    // Wish 9 step 3: a box renamed, recoloured or deleted in Helium's own
++    // list redraws the chips' dots and lines. Unretained: a member's.
++    workspaces::WatchBoxList(
++        browser_->GetProfile(), &box_list_registrar_,
++        base::BindRepeating(&WorkspaceRailView::OnBoxListChanged,
++                            base::Unretained(this)));
+   }
+   // The tab strip, for the badges (C14). Once: this runs again on a re-add,
+   // and an observer added twice is FATAL in a Dcheck build (B1). Never
+@@ -1255,6 +1305,13 @@ void WorkspaceRailView::Rebuild() {
+                             base::Unretained(this), entries[i].guid));
+     button->set_name(name);
+     button->SetLook(colors[i], icon, /*tint_text=*/entries[i].icon.empty());
++    if (const std::optional<workspaces::BoxLook> box =
++            workspaces::SpaceBoxLook(browser_->GetProfile(),
++                                     entries[i].guid)) {
++      button->SetBox(box->color,
++                     l10n_util::GetStringFUTF16(
++                         IDS_HELIUM_WORKSPACE_CONTAINER_LINE, box->name));
++    }
+     button->set_context_menu_controller(this);
+     // C4: dragged along the bar to reorder, once there is an order to change.
+     if (entries.size() > 1) {
+@@ -1274,6 +1331,23 @@ void WorkspaceRailView::Rebuild() {
+   UpdateHighlight();
+   // New chips start bare; badged here, not a task later (C14).
+   UpdateBadges();
++  // Wish 9 step 3: a workspace deleted, or a box changed in Helium's list,
++  // changes who is a guest with no move: the titles are read again. Not at
++  // a rename or a colour, which rewrite the list at every key.
++  std::string boxes;
++  for (const workspaces::prefs::WorkspaceEntry& entry : entries) {
++    boxes += entry.guid + '=' +
++             workspaces::SpaceBoxId(browser_->GetProfile(), entry.guid) + ';';
++  }
++  if (guest_boxes_ != boxes) {
++    guest_boxes_ = std::move(boxes);
++    workspaces::RefreshGuestMarks(browser_);
++  }
++}
++
++void WorkspaceRailView::OnBoxListChanged() {
++  guest_boxes_.reset();
++  Rebuild();
+ }
+ 
+ void WorkspaceRailView::UpdateHighlight() {
+--- a/chrome/browser/ui/views/tabs/vertical/workspace_rail_view.h
++++ b/chrome/browser/ui/views/tabs/vertical/workspace_rail_view.h
+@@ -21,6 +21,7 @@
+ #include "chrome/browser/ui/views/tabs/dragging/tab_drag_target.h"
+ #include "chrome/browser/ui/views/tabs/vertical/workspace_arc_importer.h"
+ #include "chrome/browser/ui/views/tabs/vertical/workspace_transfer_ui.h"
++#include "components/prefs/pref_change_registrar.h"
+ #include "components/tabs/public/tab_interface.h"
+ #include "third_party/skia/include/core/SkColor.h"
+ #include "ui/base/interaction/element_identifier.h"
+@@ -295,6 +296,8 @@ class WorkspaceRailView : public views::
+  private:
+   // Throws the buttons away and makes them again from the current list.
+   void Rebuild();
++  // Helium's own list of boxes changed: the chips again, and the titles.
++  void OnBoxListChanged();
+ 
+   // Moves the highlight to the workspace now being shown. Cheap enough to run
+   // on every switch, and it is the only thing a switch changes here.
+@@ -462,6 +465,11 @@ class WorkspaceRailView : public views::
+   // binding, not UpdateHighlight's, which also runs after every layout.
+   base::CallbackListSubscription badge_workspace_changed_subscription_;
+   base::CallbackListSubscription workspace_list_changed_subscription_;
++  // Wish 9 step 3: Helium's own list of boxes (WatchBoxList).
++  PrefChangeRegistrar box_list_registrar_;
++  // Each workspace with its box, as the titles were last read for; none
++  // before the first Rebuild() and after Helium's list changed.
++  std::optional<std::string> guest_boxes_;
+   base::CallbackListSubscription collapse_changed_subscription_;
+   base::CallbackListSubscription scrolled_subscription_;
+   base::CallbackListSubscription paint_as_active_subscription_;

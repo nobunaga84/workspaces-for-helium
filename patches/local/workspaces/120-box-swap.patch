@@ -1,0 +1,1006 @@
+--- a/chrome/browser/ui/tabs/BUILD.gn
++++ b/chrome/browser/ui/tabs/BUILD.gn
+@@ -205,6 +205,10 @@ if (!is_android) {
+       # routing through TabStripModelDelegate the way E7a had to.
+       "//chrome/browser/ui/tabs/workspaces",
+       "//chrome/browser/ui/tabs/workspaces:archive",
++
++      # Wish 9 step 2: a moved tab reloads in its new workspace's box.
++      # Nothing ":box_swap" depends on reaches back here either.
++      "//chrome/browser/ui/tabs/workspaces:box_swap",
+       "//chrome/browser/ui/tabs/workspaces:prefs",
+       "//chrome/browser/ui/tabs/workspaces:stamping",
+       "//chrome/browser/ui/tabs/workspaces:tab_data",
+--- a/chrome/browser/ui/tabs/existing_workspace_sub_menu_model.cc
++++ b/chrome/browser/ui/tabs/existing_workspace_sub_menu_model.cc
+@@ -12,6 +12,7 @@
+ #include "base/strings/utf_string_conversions.h"
+ #include "chrome/browser/ui/tabs/existing_base_sub_menu_model.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/browser/ui/tabs/workspaces/workspace_box_swap.h"
+ #include "chrome/browser/ui/tabs/workspaces/workspace_prefs.h"
+ #include "chrome/browser/ui/tabs/workspaces/workspace_service.h"
+ #include "chrome/browser/ui/tabs/workspaces/workspace_session_data.h"
+@@ -161,5 +162,6 @@ void ExistingWorkspaceSubMenuModel::Exec
+     tabs.push_back(context_tab_.Get());
+   }
+ 
+-  service->MoveTabsToWorkspace(tabs, guid);
++  // Wish 9 step 2: and into that workspace's box, if they are not in it.
++  workspaces::MoveTabsToSpace(browser_, tabs, guid);
+ }
+--- a/chrome/browser/ui/tabs/workspaces/BUILD.gn
++++ b/chrome/browser/ui/tabs/workspaces/BUILD.gn
+@@ -168,6 +168,37 @@ source_set("containers") {
+   ]
+ }
+ 
++# Wish 9 step 2: a page in the wrong box is swapped for a copy in the right
++# one (workspace_box_swap.h). Above ":containers" and ":workspaces", for the
++# reason ":containers" gives: ":workspaces" must never depend on this. The tab
++# menu and the views depend on it; it never depends on either, nor on
++# //chrome/browser/ui/navigator. "//chrome/browser/ui:browser_tabrestore" is
++# the header only: AddRestoredTab links in chrome.dll.
++source_set("box_swap") {
++  sources = [
++    "workspace_box_swap.cc",
++    "workspace_box_swap.h",
++  ]
++
++  deps = [
++    ":containers",
++    ":tab_data",
++    ":workspaces",
++    "//base",
++    "//brave/components/containers/core/common",
++    "//chrome/browser/profiles:profile",
++    "//chrome/browser/ui:browser_tabrestore",
++    "//chrome/browser/ui/browser_window",
++    "//chrome/browser/ui/tabs:tab_enums",
++    "//chrome/browser/ui/tabs:tab_strip",
++    "//chrome/browser/ui/tabs:tabs",
++    "//components/sessions",
++    "//components/split_tabs",
++    "//components/tabs:public",
++    "//content/public/browser",
++  ]
++}
++
+ # The toolbar's buttons in the user's order, either side of the address bar
+ # (wish 6): the rules the Customize Chrome side panel's Toolbar list and the
+ # toolbar itself share. //base only, so tested whole in workspaces_unittests;
+--- /dev/null
++++ b/chrome/browser/ui/tabs/workspaces/workspace_box_swap.cc
+@@ -0,0 +1,419 @@
++// Copyright 2026 The Helium Authors
++// You can use, redistribute, and/or modify this source code under
++// the terms of the GPL-3.0 license that can be found in the LICENSE file.
++
++#include "chrome/browser/ui/tabs/workspaces/workspace_box_swap.h"
++
++#include <algorithm>
++#include <map>
++#include <optional>
++#include <utility>
++
++#include "base/feature_list.h"
++#include "base/logging.h"
++#include "brave/components/containers/core/common/features.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/browser_tabrestore.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
++#include "chrome/browser/ui/tabs/helium_pins_tab_controller.h"
++#include "chrome/browser/ui/tabs/helium_pins_util.h"
++#include "chrome/browser/ui/tabs/tab_enums.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/browser/ui/tabs/workspaces/workspace_containers.h"
++#include "chrome/browser/ui/tabs/workspaces/workspace_service.h"
++#include "chrome/browser/ui/tabs/workspaces/workspace_session_data.h"
++#include "chrome/browser/ui/tabs/workspaces/workspace_tab_data.h"
++#include "components/sessions/content/content_serialized_navigation_builder.h"
++#include "components/sessions/core/serialized_navigation_entry.h"
++#include "components/sessions/core/serialized_user_agent_override.h"
++#include "components/split_tabs/split_tab_id.h"
++#include "components/split_tabs/split_tab_visual_data.h"
++#include "components/tabs/public/split_tab_data.h"
++#include "components/tabs/public/tab_interface.h"
++#include "content/public/browser/navigation_controller.h"
++#include "content/public/browser/navigation_entry.h"
++#include "content/public/browser/security_principal.h"
++#include "content/public/browser/site_instance.h"
++#include "content/public/browser/storage_partition_config.h"
++#include "content/public/browser/web_contents.h"
++
++namespace workspaces {
++
++namespace {
++
++// A box as a partition; nothing = no box, the profile's default partition.
++using Box = std::optional<content::StoragePartitionConfig>;
++
++// Whether swaps happen at all. Never with the Containers feature off (no page
++// is in a box then, and SpaceBox() gives nothing), never in incognito
++// (SpaceBox() gives nothing there, so every page would look misplaced).
++bool SwapsOn(Profile* profile) {
++  return profile && !profile->IsOffTheRecord() &&
++         base::FeatureList::IsEnabled(containers::features::kContainers);
++}
++
++// The box `tab`'s page is in. Fixed when its contents were made, asleep or
++// awake: CreateRestoredTab gives a restored page its box's SiteInstance
++// before it ever loads. Read as Helium's own inheritance reads a page's
++// (GetStoragePartitionConfigToInherit).
++Box BoxOfTab(tabs::TabInterface* tab) {
++  content::SiteInstance* const site = tab->GetContents()->GetSiteInstance();
++  if (!site) {
++    return std::nullopt;
++  }
++  const content::StoragePartitionConfig& config =
++      site->GetSecurityPrincipal().GetStoragePartitionConfig();
++  if (config.is_default()) {
++    return std::nullopt;
++  }
++  return config;
++}
++
++// For the log lines: the box's id, or "none".
++std::string BoxName(const Box& box) {
++  return box ? box->partition_name() : std::string("none");
++}
++
++// Whether `tab`, a tab of the window `service` belongs to, goes with
++// workspace `guid` when the workspace's box changes; `old_box` is the box the
++// workspace has now (nothing = none). The owner's rules (wish 9, choices 2
++// and 4, and "guests stay"):
++//   - a Favorite (a pinned tab) never moves box: it is in every workspace;
++//   - only a tab of workspace `guid` -- its Today tabs and its pinned rows'
++//     open pages alike (service.IsTabOfWorkspace(tab, guid));
++//   - only a tab in the workspace's old box (BoxOfTab(tab) == old_box): a
++//     guest -- a page the owner put in another box by hand -- stays.
++bool FollowsSpaceBox(const WorkspaceService& service,
++                     tabs::TabInterface* tab,
++                     std::string_view guid,
++                     const Box& old_box) {
++  return !tab->IsPinned() && service.IsTabOfWorkspace(tab, guid) &&
++         BoxOfTab(tab) == old_box;
++}
++
++// The windows of `profile`: a workspace's tabs can be in any of them.
++std::vector<BrowserWindowInterface*> WindowsOf(Profile* profile) {
++  std::vector<BrowserWindowInterface*> windows;
++  for (BrowserWindowInterface* const window : GetAllBrowserWindowInterfaces()) {
++    if (window->GetProfile() == profile) {
++      windows.push_back(window);
++    }
++  }
++  return windows;
++}
++
++// The tabs of `window` that follow workspace `guid`'s box (FollowsSpaceBox).
++std::vector<tabs::TabHandle> Followers(BrowserWindowInterface* window,
++                                       std::string_view guid,
++                                       const Box& old_box) {
++  std::vector<tabs::TabHandle> followers;
++  const WorkspaceService* const service = WorkspaceService::From(window);
++  if (!service || !service->IsEnabled()) {
++    return followers;
++  }
++  for (tabs::TabInterface* const tab : *window->GetTabStripModel()) {
++    if (FollowsSpaceBox(*service, tab, guid, old_box)) {
++      followers.push_back(tab->GetHandle());
++    }
++  }
++  return followers;
++}
++
++// Inserts, at `at`, an asleep copy of `tab`'s page in `box`: its whole
++// history, every entry keyed to `box` (none = the default partition's empty
++// key, which Helium saves as no box), with what a restart keeps of the tab --
++// tag, pinned item, anchor, custom title, emoji, Helium's own pin state --
++// and its group. Null when the page has no history to copy yet: none, or only
++// the blank entry a tab holds before its first page commits.
++tabs::TabInterface* InsertCopy(BrowserWindowInterface* window,
++                               tabs::TabInterface* tab,
++                               const Box& box,
++                               int at) {
++  content::WebContents* const contents = tab->GetContents();
++  content::NavigationController& controller = contents->GetController();
++  const int count = controller.GetEntryCount();
++  if (count == 0 || controller.GetEntryAtIndex(0)->IsInitialEntry()) {
++    return nullptr;
++  }
++  const std::pair<std::string, std::string> key =
++      box ? std::make_pair(box->partition_domain(), box->partition_name())
++          : std::make_pair(std::string(), std::string());
++  std::vector<sessions::SerializedNavigationEntry> navigations;
++  for (int i = 0; i < count; ++i) {
++    navigations.push_back(
++        sessions::ContentSerializedNavigationBuilder::FromNavigationEntry(
++            i, controller.GetEntryAtIndex(i)));
++    navigations.back().set_storage_partition_key(key);
++  }
++  // The page on screen: a load under way to a new address is not copied.
++  const int selected =
++      std::clamp(controller.GetCurrentEntryIndex(), 0, count - 1);
++
++  // As the tab restore service gathers a closing tab's (BrowserLiveTabContext::
++  // GetExtraDataForTab), without the reopen-only keys.
++  std::map<std::string, std::string> extra_data =
++      helium_pins::HeliumPinsTabController::GetSessionExtraData(contents);
++  PopulateWorkspaceExtraData(contents, &extra_data);
++
++  content::WebContents* const copy = chrome::AddRestoredTab(
++      window, navigations, at, selected, /*extension_app_id=*/std::string(),
++      tab->GetGroup(), /*select=*/false, /*pin=*/false,
++      contents->GetLastActiveTimeTicks(), contents->GetLastActiveTime(),
++      /*storage_namespace=*/nullptr, sessions::SerializedUserAgentOverride(),
++      extra_data, /*from_session_restore=*/false,
++      /*is_active_browser=*/std::nullopt,
++      chrome::RestoredTabLoadPolicy::kDeferUntilActivation);
++  // When the tab was last left: in memory only, so not in the extra data,
++  // and what a switch's "most recent awake tab" reads (patch 117).
++  if (const WorkspaceTabData* const data =
++          WorkspaceTabData::FromWebContents(contents)) {
++    WorkspaceTabData::GetOrCreateForWebContents(copy)->set_left_at(
++        data->left_at());
++  }
++  return tabs::TabInterface::GetFromContents(copy);
++}
++
++// After the copies are in: each copy of the tab on screen is shown (which
++// loads it), each other copy of an awake page loads now, a sleeping page's
++// copy sleeps on -- then the old tabs close, unrecorded. `pairs` are (old,
++// copy).
++void FinishSwaps(
++    TabStripModel* model,
++    const std::vector<std::pair<tabs::TabHandle, tabs::TabHandle>>& pairs) {
++  for (const auto& [old_handle, copy_handle] : pairs) {
++    tabs::TabInterface* const old_tab = old_handle.Get();
++    tabs::TabInterface* const copy = copy_handle.Get();
++    if (!old_tab || !copy) {
++      continue;
++    }
++    const bool on_screen = model->GetActiveTab() == old_tab;
++    const bool awake = !helium_pins::IsHibernated(old_tab->GetContents());
++    if (on_screen) {
++      model->ActivateTabAt(model->GetIndexOfTab(copy));
++    } else if (awake) {
++      copy->GetContents()->GetController().LoadIfNecessary();
++    }
++    LOG(INFO) << "[workspaces] box: swapped a tab into '"
++              << BoxName(BoxOfTab(copy)) << "' ("
++              << (on_screen ? "on screen" : awake ? "awake" : "asleep") << ")";
++  }
++  for (const auto& [old_handle, copy_handle] : pairs) {
++    tabs::TabInterface* const old_tab = old_handle.Get();
++    if (!old_tab || model->GetIndexOfTab(old_tab) == TabStripModel::kNoTab) {
++      continue;
++    }
++    // Its copy is open: a later close through the delegate's door (a page
++    // with an unload-type handler) files neither an Archive entry nor a
++    // Recently Closed one (WorkspaceService::ArchiveClosingTab).
++    WorkspaceTabData::GetOrCreateForWebContents(old_tab->GetContents())
++        ->set_box_swapped();
++    model->CloseWebContentsAt(model->GetIndexOfTab(old_tab),
++                              TabCloseTypes::CLOSE_NONE);
++  }
++}
++
++// Swaps the halves of `split` that are in `handles` and not in `box`, and
++// makes the split again from the halves as they then stand. The first half's
++// copy goes in just before the split, the last's just after it: never inside
++// it, and the order survives the closes. Answers how many were swapped.
++int SwapSplit(BrowserWindowInterface* window,
++              split_tabs::SplitTabId split,
++              const std::vector<tabs::TabHandle>& handles,
++              const Box& box) {
++  TabStripModel* const model = window->GetTabStripModel();
++  const split_tabs::SplitTabData* const data = model->GetSplitData(split);
++  const split_tabs::SplitTabVisualData visual = *data->visual_data();
++  const std::vector<tabs::TabInterface*> halves = data->ListTabs();
++
++  std::vector<std::pair<tabs::TabHandle, tabs::TabHandle>> pairs;
++  std::vector<tabs::TabHandle> result;
++  for (size_t i = 0; i < halves.size(); ++i) {
++    tabs::TabInterface* const half = halves[i];
++    tabs::TabInterface* copy = nullptr;
++    if (std::ranges::contains(handles, half->GetHandle()) &&
++        BoxOfTab(half) != box) {
++      const int at = i == 0 ? model->GetIndexOfTab(halves.front())
++                            : model->GetIndexOfTab(halves.back()) + 1;
++      copy = InsertCopy(window, half, box, at);
++    }
++    if (copy) {
++      pairs.emplace_back(half->GetHandle(), copy->GetHandle());
++      result.push_back(copy->GetHandle());
++    } else {
++      result.push_back(half->GetHandle());
++    }
++  }
++  if (pairs.empty()) {
++    return 0;
++  }
++  FinishSwaps(model, pairs);
++
++  // Closing a half undid the split; the two that stand are side by side.
++  std::vector<int> indices;
++  for (const tabs::TabHandle& handle : result) {
++    if (tabs::TabInterface* const tab = handle.Get();
++        tab && model->GetIndexOfTab(tab) != TabStripModel::kNoTab &&
++        !tab->GetSplit()) {
++      indices.push_back(model->GetIndexOfTab(tab));
++    }
++  }
++  if (indices.size() == 2) {
++    std::ranges::sort(indices);
++    model->RestoreSplit(split_tabs::SplitTabId::GenerateNew(), indices,
++                        visual);
++    LOG(INFO) << "[workspaces] box: a split made again, " << pairs.size()
++              << " half(s) swapped";
++  } else {
++    LOG(WARNING) << "[workspaces] box: a split was not made again, "
++                 << indices.size() << " half(s) left";
++  }
++  return static_cast<int>(pairs.size());
++}
++
++// Swaps those of `handles`, tabs of `window`, that are not in `box` into it;
++// a Favorite never. Answers how many were swapped.
++int SwapIntoBox(BrowserWindowInterface* window,
++                const std::vector<tabs::TabHandle>& handles,
++                const Box& box) {
++  TabStripModel* const model = window->GetTabStripModel();
++  std::vector<std::pair<tabs::TabHandle, tabs::TabHandle>> pairs;
++  std::vector<split_tabs::SplitTabId> splits;
++  int swapped = 0;
++  for (const tabs::TabHandle& handle : handles) {
++    tabs::TabInterface* const tab = handle.Get();
++    if (!tab || model->GetIndexOfTab(tab) == TabStripModel::kNoTab ||
++        tab->IsPinned()) {
++      continue;
++    }
++    if (const std::optional<split_tabs::SplitTabId> split = tab->GetSplit()) {
++      if (!std::ranges::contains(splits, *split)) {
++        splits.push_back(*split);
++      }
++      continue;
++    }
++    if (BoxOfTab(tab) == box) {
++      continue;
++    }
++    if (tabs::TabInterface* const copy =
++            InsertCopy(window, tab, box, model->GetIndexOfTab(tab) + 1)) {
++      pairs.emplace_back(tab->GetHandle(), copy->GetHandle());
++    }
++  }
++  FinishSwaps(model, pairs);
++  swapped += static_cast<int>(pairs.size());
++  // Each split whole, after the lone tabs: its halves' places are its own.
++  for (const split_tabs::SplitTabId split : splits) {
++    if (model->GetSplitData(split)) {
++      swapped += SwapSplit(window, split, handles, box);
++    }
++  }
++  return swapped;
++}
++
++// The moved tabs of a move into workspace `guid`, swapped into its box. A
++// workspace with no box swaps nothing: a tab moved there keeps its box (the
++// owner, 12-07: as in step 1, no box changes nothing). A box change to none
++// is another matter -- the owner picks it, and the pages follow (SetSpaceBox).
++void SwapMoved(BrowserWindowInterface* window,
++               const std::vector<tabs::TabHandle>& moved,
++               std::string_view guid) {
++  Profile* const profile = window->GetProfile();
++  if (moved.empty() || !SwapsOn(profile)) {
++    return;
++  }
++  const Box box = SpaceBox(profile, guid);
++  if (!box) {
++    return;
++  }
++  if (const int swapped = SwapIntoBox(window, moved, box)) {
++    LOG(INFO) << "[workspaces] box: " << swapped
++              << " moved tab(s) reloaded in '" << BoxName(box)
++              << "' (workspace '" << guid << "')";
++  }
++}
++
++}  // namespace
++
++int MoveTabsToSpace(BrowserWindowInterface* window,
++                    const std::vector<tabs::TabInterface*>& tabs,
++                    std::string_view guid) {
++  WorkspaceService* const service = WorkspaceService::From(window);
++  if (!service) {
++    return 0;
++  }
++  std::vector<tabs::TabHandle> moved;
++  const int count = service->MoveTabsToWorkspace(tabs, guid, &moved);
++  SwapMoved(window, moved, guid);
++  return count;
++}
++
++int MoveSelectedTabsToSpace(BrowserWindowInterface* window,
++                            std::string_view guid) {
++  WorkspaceService* const service = WorkspaceService::From(window);
++  if (!service) {
++    return 0;
++  }
++  std::vector<tabs::TabHandle> moved;
++  const int count = service->MoveSelectedTabsToWorkspace(guid, &moved);
++  SwapMoved(window, moved, guid);
++  return count;
++}
++
++int RetagPinItemPagesToSpace(BrowserWindowInterface* window,
++                             const std::vector<tabs::TabInterface*>& tabs,
++                             std::string_view guid) {
++  WorkspaceService* const service = WorkspaceService::From(window);
++  if (!service) {
++    return 0;
++  }
++  std::vector<tabs::TabHandle> moved;
++  const int count = service->RetagPinItemPages(tabs, guid, &moved);
++  SwapMoved(window, moved, guid);
++  return count;
++}
++
++int AwakePagesFollowingBox(Profile* profile, std::string_view guid) {
++  if (!SwapsOn(profile)) {
++    return 0;
++  }
++  const Box old_box = SpaceBox(profile, guid);
++  int awake = 0;
++  for (BrowserWindowInterface* const window : WindowsOf(profile)) {
++    for (const tabs::TabHandle& handle : Followers(window, guid, old_box)) {
++      if (!helium_pins::IsHibernated(handle.Get()->GetContents())) {
++        ++awake;
++      }
++    }
++  }
++  return awake;
++}
++
++void SetSpaceBox(BrowserWindowInterface* window,
++                 std::string_view guid,
++                 std::string container_id) {
++  WorkspaceService* const service = WorkspaceService::From(window);
++  if (!service) {
++    return;
++  }
++  Profile* const profile = window->GetProfile();
++  // Who follows is decided in the OLD box, before the write.
++  std::vector<std::pair<BrowserWindowInterface*, std::vector<tabs::TabHandle>>>
++      followers;
++  if (SwapsOn(profile)) {
++    const Box old_box = SpaceBox(profile, guid);
++    for (BrowserWindowInterface* const each : WindowsOf(profile)) {
++      followers.emplace_back(each, Followers(each, guid, old_box));
++    }
++  }
++  service->SetWorkspaceContainer(guid, std::move(container_id));
++  const Box box = SpaceBox(profile, guid);
++  int swapped = 0;
++  for (const auto& [each, handles] : followers) {
++    swapped += SwapIntoBox(each, handles, box);
++  }
++  LOG(INFO) << "[workspaces] box: workspace '" << guid << "' now in '"
++            << BoxName(box) << "', " << swapped << " page(s) followed";
++}
++
++}  // namespace workspaces
+--- /dev/null
++++ b/chrome/browser/ui/tabs/workspaces/workspace_box_swap.h
+@@ -0,0 +1,71 @@
++// Copyright 2026 The Helium Authors
++// You can use, redistribute, and/or modify this source code under
++// the terms of the GPL-3.0 license that can be found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_TABS_WORKSPACES_WORKSPACE_BOX_SWAP_H_
++#define CHROME_BROWSER_UI_TABS_WORKSPACES_WORKSPACE_BOX_SWAP_H_
++
++#include <string>
++#include <string_view>
++#include <vector>
++
++class BrowserWindowInterface;
++class Profile;
++
++namespace tabs {
++class TabInterface;
++}
++
++// Wish 9 step 2: a workspace only ever holds its own box (the owner's choices
++// 3 and 4). A page cannot change box -- its partition is fixed when its
++// contents are made -- so a page in the wrong one is SWAPPED: a copy of its
++// history, keyed to the new box, takes its place with its tag, pinned item,
++// anchor, title, emoji, group and split, and the old tab closes unrecorded
++// (no Archive, no Recently Closed). A sleeping page's copy sleeps; an awake
++// one's reloads. The page's own state (a typed form, a video) is lost: chosen.
++//
++// Its own target, as ":containers" is, for the same reason: ":workspaces"
++// must never depend on it. Nothing here does anything while the Containers
++// feature is off or in an incognito window.
++//
++// EVERY FUNCTION HERE INSERTS, ACTIVATES AND CLOSES TABS: only from a menu or
++// command handler, or a task one posted -- never from a TabStripModelObserver
++// (design 2.2).
++namespace workspaces {
++
++// WorkspaceService::MoveTabsToWorkspace(), then every tab it moved that is
++// not in workspace `guid`'s box swapped into it. A workspace with no box
++// swaps nothing: a tab moved there keeps its own (the owner's choice).
++// Answers the move's count.
++int MoveTabsToSpace(BrowserWindowInterface* window,
++                    const std::vector<tabs::TabInterface*>& tabs,
++                    std::string_view guid);
++
++// The same for WorkspaceService::MoveSelectedTabsToWorkspace(): the chip's
++// "Move tab here".
++int MoveSelectedTabsToSpace(BrowserWindowInterface* window,
++                            std::string_view guid);
++
++// The same for WorkspaceService::RetagPinItemPages(): a pinned row moved to
++// another workspace takes its open pages with it, into that one's box.
++int RetagPinItemPagesToSpace(BrowserWindowInterface* window,
++                             const std::vector<tabs::TabInterface*>& tabs,
++                             std::string_view guid);
++
++// How many awake pages, in every window of `profile`, a change of workspace
++// `guid`'s box would reload: the pages that follow it (in its box now, not
++// a Favorite) and are not asleep. The Edit bubble's confirm counts these.
++int AwakePagesFollowingBox(Profile* profile, std::string_view guid);
++
++// Workspace `guid` takes box `container_id` ("" for none), written through
++// `window`'s WorkspaceService, and the pages that followed its old box, in
++// every window of the profile, are swapped into the new one -- asleep ones
++// asleep. Guests (a page in another box than the workspace's) stay as they
++// are (the owner's choice).
++void SetSpaceBox(BrowserWindowInterface* window,
++                 std::string_view guid,
++                 std::string container_id);
++
++}  // namespace workspaces
++
++#endif  // CHROME_BROWSER_UI_TABS_WORKSPACES_WORKSPACE_BOX_SWAP_H_
+--- a/chrome/browser/ui/tabs/workspaces/workspace_service.cc
++++ b/chrome/browser/ui/tabs/workspaces/workspace_service.cc
+@@ -1251,13 +1251,16 @@ bool WorkspaceService::IsMovable(tabs::T
+          !IsPinItemTab(tab);
+ }
+ 
+-int WorkspaceService::MoveSelectedTabsToWorkspace(std::string_view guid) {
+-  return MoveTabsToWorkspace(SelectedMovableTabs(), guid);
++int WorkspaceService::MoveSelectedTabsToWorkspace(
++    std::string_view guid,
++    std::vector<tabs::TabHandle>* moved) {
++  return MoveTabsToWorkspace(SelectedMovableTabs(), guid, moved);
+ }
+ 
+ int WorkspaceService::MoveTabsToWorkspace(
+     const std::vector<tabs::TabInterface*>& tabs,
+-    std::string_view guid) {
++    std::string_view guid,
++    std::vector<tabs::TabHandle>* moved) {
+   if (!IsEnabled()) {
+     return 0;
+   }
+@@ -1410,6 +1413,9 @@ int WorkspaceService::MoveTabsToWorkspac
+ 
+   for (tabs::TabInterface* tab : moving) {
+     SetTag(tab->GetContents(), std::string(guid));
++    if (moved) {
++      moved->push_back(tab->GetHandle());
++    }
+   }
+ 
+   // The prefix is check-e13's. The rest tells a check which side each unit
+@@ -1454,7 +1460,8 @@ int WorkspaceService::TopOfTodayAnchor(s
+ 
+ int WorkspaceService::RetagPinItemPages(
+     const std::vector<tabs::TabInterface*>& tabs,
+-    std::string_view guid) {
++    std::string_view guid,
++    std::vector<tabs::TabHandle>* moved) {
+   if (!IsEnabled() || ResolveTabGuid(guid, known_guids_) != guid) {
+     return 0;
+   }
+@@ -1485,6 +1492,9 @@ int WorkspaceService::RetagPinItemPages(
+ 
+   for (tabs::TabInterface* tab : moving) {
+     SetTag(tab->GetContents(), std::string(guid));
++    if (moved) {
++      moved->push_back(tab->GetHandle());
++    }
+   }
+   LOG(INFO) << "[workspaces] retagged " << moving.size()
+             << " pinned page(s) -> workspace '" << guid << "'";
+@@ -3038,6 +3048,14 @@ bool WorkspaceService::ArchiveClosingTab
+     LOG(INFO) << "[workspaces] not archived: the auto-archive's own close";
+     return false;
+   }
++  // Wish 9 step 2: the same for a box swap's close -- its copy is open
++  // (workspace_box_swap.cc), so nothing is lost.
++  if (const WorkspaceTabData* const data =
++          WorkspaceTabData::FromWebContents(contents);
++      data && data->box_swapped()) {
++    LOG(INFO) << "[workspaces] not archived: a box swap's close";
++    return false;
++  }
+   // IsEnabled() is false without a window too: the file's fail-open rule.
+   if (!IsEnabled()) {
+     return true;
+--- a/chrome/browser/ui/tabs/workspaces/workspace_service.h
++++ b/chrome/browser/ui/tabs/workspaces/workspace_service.h
+@@ -373,7 +373,13 @@ class WorkspaceService : public TabStrip
+   // ONLY CALL FROM A MENU OR COMMAND HANDLER (or a task one posted, as the
+   // drop on a chip does): it moves tabs, and it activates a tab when the tab
+   // the user was on is one of the ones that moved.
+-  int MoveSelectedTabsToWorkspace(std::string_view guid);
++  //
++  // Wish 9 step 2: `moved`, when given, receives every tab the move retagged
++  // -- what workspace_box_swap.h swaps into the workspace's box. Here for
++  // the three moves.
++  int MoveSelectedTabsToWorkspace(
++      std::string_view guid,
++      std::vector<tabs::TabHandle>* moved = nullptr);
+ 
+   // The same move, for a caller that has its own idea of which tabs it means.
+   // The tab context menu does: Chromium's rule there is "act on the selection
+@@ -385,7 +391,8 @@ class WorkspaceService : public TabStrip
+   // is moving (E13). A split holding an open pinned page moves only its Today
+   // half, so it is retagged where it stands rather than placed at the top.
+   int MoveTabsToWorkspace(const std::vector<tabs::TabInterface*>& tabs,
+-                          std::string_view guid);
++                          std::string_view guid,
++                          std::vector<tabs::TabHandle>* moved = nullptr);
+ 
+   // C3: the open pages of pinned items -- `tabs`, this window's -- follow
+   // their rows into workspace `guid`. Unlike MoveTabsToWorkspace it takes a
+@@ -396,7 +403,8 @@ class WorkspaceService : public TabStrip
+   // or for a guid that is not a workspace (ResolveTabGuid(guid) != guid).
+   // ONLY FROM A MENU OR COMMAND HANDLER.
+   int RetagPinItemPages(const std::vector<tabs::TabInterface*>& tabs,
+-                        std::string_view guid);
++                        std::string_view guid,
++                        std::vector<tabs::TabHandle>* moved = nullptr);
+ 
+   // While the returned object lives, a tab inserted into this window without a
+   // tag of its own is stamped `guid` instead of the workspace on screen. For a
+@@ -501,6 +509,13 @@ class WorkspaceService : public TabStrip
+   // it too, so that the list matches the strip by the same rule.
+   bool IsTabOnScreen(tabs::TabInterface* tab) const;
+ 
++  // Whether `tab` is drawn in workspace `guid` -- by the SAME resolution the
++  // render predicate uses (workspace_stamping.h): an empty tag and a tag
++  // naming a deleted workspace both mean the default one. Raw guid equality
++  // would skip exactly the tabs the user can see (E11 review). Public since
++  // wish 9 step 2: a box change asks it of every window's tabs.
++  bool IsTabOfWorkspace(tabs::TabInterface* tab, std::string_view guid) const;
++
+   // C34: the index of the tab of this window the user LEFT last
+   // (WorkspaceTabData::left_at) among those on screen (IsTabOnScreen: the
+   // workspace's Today tabs, its open pinned pages, favorites), outside
+@@ -727,12 +742,6 @@ class WorkspaceService : public TabStrip
+   // workspace" -- see IsVisibleInWorkspace.
+   std::string GuidOf(tabs::TabInterface* tab) const;
+ 
+-  // Whether `tab` is drawn in workspace `guid` -- by the SAME resolution the
+-  // render predicate uses (workspace_stamping.h): an empty tag and a tag
+-  // naming a deleted workspace both mean the default one. Raw guid equality
+-  // would skip exactly the tabs the user can see (E11 review).
+-  bool IsTabOfWorkspace(tabs::TabInterface* tab, std::string_view guid) const;
+-
+   // Whether model index `index` falls inside a group or a split rather than
+   // on a unit boundary: a destination no tab mover survives. Reconcile() asks
+   // it before every move, MoveTabsToWorkspace() of its anchor (the .cc says
+--- a/chrome/browser/ui/tabs/workspaces/workspace_tab_data.cc
++++ b/chrome/browser/ui/tabs/workspaces/workspace_tab_data.cc
+@@ -27,6 +27,8 @@ void WorkspaceTabData::BeforeUnloadDialo
+   // A snooze answered Stay is off the same way: the tab stays, unsnoozed
+   // (C33).
+   snooze_until_ = base::Time();
++  // And a box swap's (wish 9 step 2).
++  box_swapped_ = false;
+ }
+ 
+ // static
+--- a/chrome/browser/ui/tabs/workspaces/workspace_tab_data.h
++++ b/chrome/browser/ui/tabs/workspaces/workspace_tab_data.h
+@@ -123,6 +123,15 @@ class WorkspaceTabData : public content:
+   bool auto_archived() const { return auto_archived_; }
+   void set_auto_archived() { auto_archived_ = true; }
+ 
++  // Wish 9 step 2: set on the old tab of a box swap (workspace_box_swap.cc)
++  // just before its close, for the reason auto_archived is: a page with an
++  // unload-type handler closes later through the delegate's door, which then
++  // files neither an Archive entry nor a Recently Closed one -- the page's
++  // copy is open. Cleared on Stay, as auto_archived is: the old page lives on
++  // beside its copy, and its next close is the user's.
++  bool box_swapped() const { return box_swapped_; }
++  void set_box_swapped() { box_swapped_ = true; }
++
+   // C33: when this tab, being snoozed, wakes -- set by
+   // WorkspaceService::SnoozeTabs just before its close, read by the close's
+   // archive entry (ArchiveClosingTab), cleared on Stay as auto_archived is.
+@@ -155,6 +164,7 @@ class WorkspaceTabData : public content:
+   std::string archive_id_;
+   base::Time left_at_;
+   bool auto_archived_ = false;
++  bool box_swapped_ = false;
+   base::Time snooze_until_;
+ };
+ 
+--- a/chrome/browser/ui/tabs/workspaces/workspaces_strings.grdp
++++ b/chrome/browser/ui/tabs/workspaces/workspaces_strings.grdp
+@@ -459,6 +459,17 @@
+   <message name="IDS_HELIUM_WORKSPACE_EDIT_NO_CONTAINER" desc="First item of the Container drop-down in the Edit workspace bubble: new tabs in this workspace open in no container.">
+     None
+   </message>
++  <message name="IDS_HELIUM_WORKSPACE_EDIT_CONTAINER_RELOADS" desc="Line under the Container drop-down of the Edit workspace bubble, after another container is picked for a workspace with open pages: how many of its open pages reload in the new container if the change goes ahead. Sleeping pages switch without loading, so are not counted.">
++    {NUM_TABS, plural,
++     =1 {1 open page reloads in the new container. What it holds now, like typed text, is lost.}
++     other {# open pages reload in the new container. What they hold now, like typed text, is lost.}}
++  </message>
++  <message name="IDS_HELIUM_WORKSPACE_EDIT_CONTAINER_RELOAD" desc="Button under the Container drop-down of the Edit workspace bubble: changes the workspace's container and reloads its open pages in it.">
++    Reload
++  </message>
++  <message name="IDS_HELIUM_WORKSPACE_EDIT_CONTAINER_CANCEL" desc="Button under the Container drop-down of the Edit workspace bubble: keeps the workspace's container as it was, and the drop-down goes back to it.">
++    Cancel
++  </message>
+   <message name="IDS_HELIUM_WORKSPACE_EDIT_REMOVE_SITE" desc="Tooltip and accessible name of the small button beside a site in the Edit workspace bubble: links to the site stop always opening in this workspace. $1 is the site.">
+     Remove <ph name="SITE">$1<ex>github.com</ex></ph>
+   </message>
+--- a/chrome/browser/ui/views/tabs/vertical/BUILD.gn
++++ b/chrome/browser/ui/views/tabs/vertical/BUILD.gn
+@@ -136,9 +136,13 @@ source_set("impl") {
+     "//chrome/browser/sessions",
+     "//chrome/browser/ui/tabs/workspaces:archive",
+ 
++    # Wish 9 step 2: a tab moved by the rail or with a pinned row, and a box
++    # change from the edit bubble, swap pages into a workspace's box.
++    "//chrome/browser/ui/tabs/workspaces:box_swap",
++
+     # Wish 9: the box a pinned page, an Archive restore and an Arc import
+     # open in, and the edit bubble's Container drop-down. Its own target, so
+-    # only this and the navigator reach Helium's containers code.
++    # only this, ":box_swap" and the navigator reach Helium's containers code.
+     "//chrome/browser/ui/tabs/workspaces:containers",
+     "//chrome/browser/ui/tabs/workspaces:emoji",
+     "//chrome/browser/ui/tabs/workspaces:pins",
+--- a/chrome/browser/ui/views/tabs/vertical/workspace_edit_bubble_view.cc
++++ b/chrome/browser/ui/views/tabs/vertical/workspace_edit_bubble_view.cc
+@@ -26,6 +26,7 @@
+ #include "cc/paint/paint_flags.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/tabs/workspaces/workspace_box_swap.h"
+ #include "chrome/browser/ui/tabs/workspaces/workspace_containers.h"
+ #include "chrome/browser/ui/tabs/workspaces/workspace_prefs.h"
+ #include "chrome/browser/ui/tabs/workspaces/workspace_service.h"
+@@ -409,8 +410,31 @@ WorkspaceEditBubbleView::WorkspaceEditBu
+     box_picker_->GetViewAccessibility().SetName(
+         l10n_util::GetStringUTF16(IDS_HELIUM_WORKSPACE_EDIT_CONTAINER));
+     box_picker_->SetSelectedIndex(selected);
++    box_index_ = selected;
+     box_picker_->SetCallback(base::BindRepeating(
+         &WorkspaceEditBubbleView::OnBoxPicked, base::Unretained(this)));
++
++    // Step 2: a box change reloads the workspace's awake pages in the new
++    // box, so it is asked here first, in the bubble (the owner's choice).
++    box_confirm_ = AddChildView(std::make_unique<views::View>());
++    box_confirm_->SetLayoutManager(std::make_unique<views::BoxLayout>(
++        views::BoxLayout::Orientation::kVertical, gfx::Insets(), kSpacing));
++    box_confirm_text_ = box_confirm_->AddChildView(
++        std::make_unique<views::Label>(std::u16string(),
++                                       views::style::CONTEXT_LABEL,
++                                       views::style::STYLE_SECONDARY));
++    box_confirm_text_->SetHorizontalAlignment(gfx::ALIGN_LEFT);
++    box_confirm_text_->SetMultiLine(true);
++    views::View* const buttons = AddRow(box_confirm_, kSpacing);
++    buttons->AddChildView(std::make_unique<views::MdTextButton>(
++        base::BindRepeating(&WorkspaceEditBubbleView::OnBoxReloadPressed,
++                            base::Unretained(this)),
++        l10n_util::GetStringUTF16(IDS_HELIUM_WORKSPACE_EDIT_CONTAINER_RELOAD)));
++    buttons->AddChildView(std::make_unique<views::MdTextButton>(
++        base::BindRepeating(&WorkspaceEditBubbleView::OnBoxCancelPressed,
++                            base::Unretained(this)),
++        l10n_util::GetStringUTF16(IDS_HELIUM_WORKSPACE_EDIT_CONTAINER_CANCEL)));
++    box_confirm_->SetVisible(false);
+   }
+ }
+ 
+@@ -458,7 +482,11 @@ void WorkspaceEditBubbleView::ShowCurren
+       entries, guid_, &workspaces::prefs::WorkspaceEntry::guid);
+   ShowSites(entry != entries.end() ? entry->sites
+                                    : std::vector<std::string>());
+-  // The bubble takes the height it now needs; the line may wrap taller.
++  // The line may wrap taller.
++  SizeBubbleToContents();
++}
++
++void WorkspaceEditBubbleView::SizeBubbleToContents() {
+   if (views::BubbleDialogDelegate* const bubble =
+           GetWidget() ? GetWidget()->widget_delegate()->AsBubbleDialogDelegate()
+                       : nullptr) {
+@@ -491,20 +519,68 @@ void WorkspaceEditBubbleView::OnThemeCha
+   UpdateChoices();
+ }
+ 
+-// The three writes below run inside the Container drop-down's, a swatch's or a
+-// preset's own event, which is safe here and only here: the write rebuilds the
+-// rail's chips, and these controls are this bubble's, which the rebuild never
+-// touches.
++// The writes below run inside the Container drop-down's or its Reload
++// button's, a swatch's or a preset's own event, which is safe here and only
++// here: the write rebuilds the rail's chips, and these controls are this
++// bubble's, which the rebuild never touches.
+ void WorkspaceEditBubbleView::OnBoxPicked() {
+   const std::optional<size_t> index = box_picker_->GetSelectedIndex();
+-  workspaces::WorkspaceService* const service =
+-      workspaces::WorkspaceService::From(browser_);
+-  if (!index || !service) {
++  if (!index || !workspaces::WorkspaceService::From(browser_)) {
++    return;
++  }
++  // Back on the box the workspace has: nothing to ask, nothing to write.
++  if (index == box_index_) {
++    ShowBoxConfirm(0);
++    return;
++  }
++  // Step 2: counted afresh at each pick, as pages wake and sleep meanwhile.
++  const int awake =
++      workspaces::AwakePagesFollowingBox(browser_->GetProfile(), guid_);
++  if (awake > 0) {
++    // Logged as the other confirms are, so a test can tell "asked, then
++    // cancelled" from "never asked".
++    LOG(INFO) << "[workspaces] confirm asked: box of workspace '" << guid_
++              << "' -> '" << box_ids_[*index] << "', " << awake
++              << " awake page(s)";
++    ShowBoxConfirm(awake);
+     return;
+   }
+-  LOG(INFO) << "[workspaces] edit workspace: box -> '" << box_ids_[*index]
++  ApplyBox(*index);
++}
++
++void WorkspaceEditBubbleView::ShowBoxConfirm(int awake) {
++  if (awake > 0) {
++    box_confirm_text_->SetText(l10n_util::GetPluralStringFUTF16(
++        IDS_HELIUM_WORKSPACE_EDIT_CONTAINER_RELOADS, awake));
++  }
++  if (box_confirm_->GetVisible() != (awake > 0)) {
++    box_confirm_->SetVisible(awake > 0);
++    SizeBubbleToContents();
++  }
++}
++
++void WorkspaceEditBubbleView::OnBoxReloadPressed() {
++  if (const std::optional<size_t> index = box_picker_->GetSelectedIndex()) {
++    ApplyBox(*index);
++  }
++}
++
++void WorkspaceEditBubbleView::OnBoxCancelPressed() {
++  LOG(INFO) << "[workspaces] confirm cancelled: box of workspace '" << guid_
++            << "'";
++  box_picker_->SetSelectedIndex(box_index_);
++  ShowBoxConfirm(0);
++}
++
++void WorkspaceEditBubbleView::ApplyBox(size_t index) {
++  LOG(INFO) << "[workspaces] edit workspace: box -> '" << box_ids_[index]
+             << "'";
+-  service->SetWorkspaceContainer(guid_, box_ids_[*index]);
++  box_index_ = index;
++  ShowBoxConfirm(0);
++  // Last, and nothing of this view after it: the swap activates and closes
++  // tabs, and a tab activated in the window can take the focus from the
++  // bubble, which then closes (asynchronously -- this view outlives the call).
++  workspaces::SetSpaceBox(browser_, guid_, box_ids_[index]);
+ }
+ 
+ void WorkspaceEditBubbleView::OnColorPressed(int color) {
+--- a/chrome/browser/ui/views/tabs/vertical/workspace_edit_bubble_view.h
++++ b/chrome/browser/ui/views/tabs/vertical/workspace_edit_bubble_view.h
+@@ -5,6 +5,7 @@
+ #ifndef CHROME_BROWSER_UI_VIEWS_TABS_VERTICAL_WORKSPACE_EDIT_BUBBLE_VIEW_H_
+ #define CHROME_BROWSER_UI_VIEWS_TABS_VERTICAL_WORKSPACE_EDIT_BUBBLE_VIEW_H_
+ 
++#include <optional>
+ #include <string>
+ #include <vector>
+ 
+@@ -125,8 +126,19 @@ class WorkspaceEditBubbleView : public v
+   // the list as it is now, sized to fit.
+   void ShowSites(const std::vector<std::string>& sites);
+   void ShowCurrentSites();
+-  // Wish 9: writes the box picked in the Container drop-down.
++  // The bubble takes the height its contents now need.
++  void SizeBubbleToContents();
++  // Wish 9: the box picked in the Container drop-down. Step 2: applied at
++  // once when no awake page would reload, else asked first (ShowBoxConfirm).
+   void OnBoxPicked();
++  // Wish 9 step 2: the confirm under the drop-down, for `awake` pages; 0
++  // hides it.
++  void ShowBoxConfirm(int awake);
++  void OnBoxReloadPressed();
++  void OnBoxCancelPressed();
++  // The drop-down's item `index` becomes the workspace's box, and the pages
++  // that follow it are swapped in (workspaces::SetSpaceBox).
++  void ApplyBox(size_t index);
+ 
+   // Paints the swatches and the presets in this theme's colours and marks
+   // the current colour and preset. Does nothing before there is a provider.
+@@ -163,6 +175,12 @@ class WorkspaceEditBubbleView : public v
+   // and its items' box ids, index for index ("" = None).
+   raw_ptr<views::Combobox> box_picker_ = nullptr;
+   std::vector<std::string> box_ids_;
++  // Wish 9 step 2: the item of the box the workspace has (Cancel goes back
++  // to it; blank for a box gone from the list), and the confirm: its line
++  // and its Reload and Cancel buttons, hidden until a pick needs it.
++  std::optional<size_t> box_index_;
++  raw_ptr<views::View> box_confirm_ = nullptr;
++  raw_ptr<views::Label> box_confirm_text_ = nullptr;
+   base::WeakPtrFactory<WorkspaceEditBubbleView> weak_factory_{this};
+ };
+ 
+--- a/chrome/browser/ui/views/tabs/vertical/workspace_pinned_section_view.cc
++++ b/chrome/browser/ui/views/tabs/vertical/workspace_pinned_section_view.cc
+@@ -44,6 +44,7 @@
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
+ #include "chrome/browser/ui/tabs/workspaces/workspace_archive.h"
++#include "chrome/browser/ui/tabs/workspaces/workspace_box_swap.h"
+ #include "chrome/browser/ui/tabs/workspaces/workspace_containers.h"
+ #include "chrome/browser/ui/tabs/workspaces/workspace_emoji.h"
+ #include "chrome/browser/ui/tabs/workspaces/workspace_prefs.h"
+@@ -3861,12 +3862,10 @@ void WorkspacePinnedSectionView::MoveRow
+   }
+   // The pages follow their rows, as a Today tab moves (the owner): pinned
+   // pages and hidden ones too, which MoveTabsToWorkspace skips (B1).
++  // Wish 9 step 2: into that workspace's box too.
+   int moved = 0;
+   for (const auto& [window, tabs] : pages) {
+-    if (workspaces::WorkspaceService* const there =
+-            workspaces::WorkspaceService::From(window)) {
+-      moved += there->RetagPinItemPages(tabs, guid);
+-    }
++    moved += workspaces::RetagPinItemPagesToSpace(window, tabs, guid);
+   }
+   LOG(INFO) << "[workspaces] pins: moved '" << id << "' to workspace '"
+             << guid << "', " << moved << " open page(s) with it";
+--- a/chrome/browser/ui/views/tabs/vertical/workspace_rail_view.cc
++++ b/chrome/browser/ui/views/tabs/vertical/workspace_rail_view.cc
+@@ -55,6 +55,7 @@
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
+ #include "chrome/browser/ui/tabs/workspaces/workspace_archive.h"
++#include "chrome/browser/ui/tabs/workspaces/workspace_box_swap.h"
+ #include "chrome/browser/ui/tabs/workspaces/workspace_pins.h"
+ #include "chrome/browser/ui/tabs/workspaces/workspace_prefs.h"
+ #include "chrome/browser/ui/tabs/workspaces/workspace_service.h"
+@@ -1862,8 +1863,9 @@ void WorkspaceRailView::HandleTabDrop(
+                 tabs.push_back(tab);
+               }
+             }
+-            // The menu's own move: to the top of that workspace's Today.
+-            service->MoveTabsToWorkspace(tabs, guid);
++            // The menu's own move: to the top of that workspace's Today,
++            // and into its box (wish 9 step 2).
++            workspaces::MoveTabsToSpace(self->browser_, tabs, guid);
+           },
+           weak_factory_.GetWeakPtr(), std::move(dragged), guid));
+ }
+@@ -2379,7 +2381,8 @@ void WorkspaceRailView::ExecuteCommand(i
+       }
+       break;
+     case kMenuCommandMoveTabsHere:
+-      service->MoveSelectedTabsToWorkspace(guid);
++      // Wish 9 step 2: and into this workspace's box.
++      workspaces::MoveSelectedTabsToSpace(browser_, guid);
+       break;
+     case kMenuCommandMoveUp:
+       service->MoveWorkspace(guid, -1);

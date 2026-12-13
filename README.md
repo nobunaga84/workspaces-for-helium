@@ -99,6 +99,23 @@ workspace for when you turn them back on.
 - **A little window for links from other apps.** A link opened from e-mail or chat opens in a small
   window, like Arc's Little Arc; "Open in main window" (or Shift+Alt+O) moves it into the main window.
 
+### Container tabs (new in 1.23.159.00)
+
+Helium's **Container tabs** keep a tab's cookies, sign-ins and site storage apart from other tabs. They
+are off until you turn on "Container tabs" in `chrome://flags` and restart. Then:
+
+- **A workspace can have its own container.** Right-click its button > **Edit workspace...** >
+  **Container**: None, or one of Helium's four (Personal, Work, Social, School). New tabs the workspace
+  opens for itself open in that container, so two workspaces can be signed in to the same site as
+  different people.
+- **Pages follow their workspace.** A tab moved into a workspace with a container reopens in that
+  container, its history kept. Changing a workspace's container asks first, then reloads its open pages
+  in the new one; sleeping pages switch without loading.
+- **A page in another container says so.** Its tab's title starts with the container's name
+  ("Work · Inbox", or "No container · Inbox"), and screen readers read it too.
+- Link preview and the little window open in the container of the workspace on screen; pinned pages and
+  the Archive remember the container a page was in.
+
 ### Look and settings
 
 - **Workspace settings...** (the + menu): when tabs move to the Archive, tab style (compact or roomy),
@@ -234,9 +251,13 @@ I read every report, but I fix what I can, when I can (see below).
   `chrome.exe` while official Helium is open, it opens official Helium's window instead.
 - Helium's "back to opener" (Back on a tab opened from a link closes it) stays on; an anchored tab
   ignores it.
-- All workspaces share one profile: the same sign-ins, cookies and history. Arc can give a space its own
-  profile; Chromium has no way yet to keep one tab's storage apart. For separate sign-ins, use a second
+- Without Container tabs, all workspaces share one profile: the same sign-ins, cookies and history. With
+  them on, a workspace can use one of Helium's four containers (above); Helium has no page yet to add,
+  rename or remove containers. History is still shared. For fully separate profiles, use a second
   browser profile (each profile has its own workspaces).
+- Container tabs: a New Tab opened in another container than its workspace's reads "No container · New
+  Tab"; in a split view, the two halves' rows can cut the container's name
+  short.
 - No sync: your workspaces stay on this PC. **Export workspaces...** and **Import workspaces...** move them.
 - An open tab lives in one window. Arc shows the same tab in every window; here each window has its own
   open tabs.

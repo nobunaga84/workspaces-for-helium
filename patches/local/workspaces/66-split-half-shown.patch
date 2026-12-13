@@ -1,6 +1,6 @@
 --- a/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.cc
 +++ b/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.cc
-@@ -103,6 +103,20 @@ UnpinnedTabContainerView::UnpinnedTabCon
+@@ -181,10 +181,21 @@ UnpinnedTabContainerView::UnpinnedTabCon
    collection_node->set_attach_child_to_node(base::BindRepeating(
        &TabCollectionAnimatingLayoutManager::AnimateAndReparentView,
        base::Unretained(&layout_manager_.get())));
@@ -12,12 +12,13 @@
 +  // and joins it at once, before the tab is stamped with this window's
 +  // workspace: hidden as a row for that moment, it stayed an empty half.
 +  // TabGroupView::DetachChildView does the same for a collapsed group's tabs.
-+  collection_node->set_detach_child_from_node(base::BindRepeating(
-+      [](views::View* host, views::View* child) {
-+        child->SetVisible(true);
-+        return host->RemoveChildViewT(child);
-+      },
-+      base::Unretained(this)));
- 
-   node_destroyed_subscription_ = collection_node_->RegisterWillDestroyCallback(
-       base::BindOnce(&UnpinnedTabContainerView::ResetCollectionNode,
++  // Chromium's callback below is the one this list installs (159): the line
++  // goes inside it, as a second set_detach_child_from_node would replace it.
+   // A child reparented to another node must not keep its focus transition fade.
+   collection_node->set_detach_child_from_node(base::BindRepeating(
+       [](UnpinnedTabContainerView* container, views::View* child) {
+         UnfadeViewForFocusTransition(child);
++        child->SetVisible(true);  // Helium Workspaces (E19.1), above.
+         return container->RemoveChildViewT(child);
+       },
+       base::Unretained(this)));

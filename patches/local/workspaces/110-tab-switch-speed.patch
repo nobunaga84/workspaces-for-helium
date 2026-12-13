@@ -156,7 +156,7 @@
  // against that window's active guid. If these two ever disagree, opening a tab
 --- a/chrome/browser/ui/views/tabs/common/tab_strip_collection_controller.cc
 +++ b/chrome/browser/ui/views/tabs/common/tab_strip_collection_controller.cc
-@@ -656,8 +656,7 @@ bool TabStripCollectionController::IsTab
+@@ -709,8 +709,7 @@ bool TabStripCollectionController::IsTab
    const workspaces::WorkspaceService* service =
        workspaces::WorkspaceService::From(browser_view_->browser());
    // An open pinned item's page is drawn as its row instead (E15c).
@@ -168,15 +168,25 @@
  bool TabStripCollectionController::IsTabDrawnAsPinnedRow(
 --- a/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view_vertical_layout.cc
 +++ b/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view_vertical_layout.cc
-@@ -73,6 +73,62 @@ gfx::Size UnpinnedTabContainerViewVertic
- views::ProposedLayout
+@@ -11,6 +11,7 @@
+ #include "chrome/browser/ui/layout_constants.h"
+ #include "chrome/browser/ui/views/tabs/common/tab_collection_node.h"
+ #include "chrome/browser/ui/views/tabs/common/tab_group_view.h"
++#include "chrome/browser/ui/views/tabs/common/tab_strip_collection_controller.h"
+ #include "chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.h"
+ #include "chrome/browser/ui/views/tabs/common/workspace_view_hooks.h"
+ #include "components/tab_groups/tab_group_id.h"
+@@ -74,6 +75,71 @@ views::ProposedLayout
  UnpinnedTabContainerViewVerticalLayout::CalculateProposedLayout(
-     const views::SizeBounds& size_bounds) const {
-+  if (const views::ProposedLayout* const layout =
-+          RememberedVerticalLayout(size_bounds)) {
-+    return *layout;
+     const views::SizeBounds& size_bounds,
+     std::optional<tab_groups::TabGroupId> focused_group_id) const {
++  if (!focused_group_id.has_value()) {
++    if (const views::ProposedLayout* const layout =
++            RememberedVerticalLayout(size_bounds)) {
++      return *layout;
++    }
 +  }
-+  return CalculateVerticalLayout(size_bounds);
++  return CalculateVerticalLayout(size_bounds, focused_group_id);
 +}
 +
 +gfx::Size UnpinnedTabContainerViewVerticalLayout::GetPreferredSize(
@@ -203,8 +213,13 @@
 +  // anything in the list changes (OnLayoutChanged), as WorkspacePinnedSectionView
 +  // remembers its rows' height. Not while a drag runs or a group is focused:
 +  // what those draw moves without an invalidation -- the drag is why LayoutImpl
-+  // recomputes at all (its TODO).
-+  if (UnpinnedTabContainerView().IsHandlingDrag() || GetFocusedGroupId()) {
++  // recomputes at all (its TODO). Nor while a focus change animates: the base
++  // class then blends two layouts (159), which GetPreferredSize() would skip.
++  const TabCollectionNode* const node =
++      UnpinnedTabContainerView().collection_node_;
++  if (UnpinnedTabContainerView().IsHandlingDrag() || GetFocusedGroupId() ||
++      (node && node->GetController() &&
++       node->GetController()->GetFocusTransition().has_value())) {
 +    layouts_.clear();
 +    return nullptr;
 +  }
@@ -216,7 +231,8 @@
 +  if (layouts_.size() == 8) {  // a window being resized asks each width
 +    layouts_.erase(layouts_.begin());
 +  }
-+  layouts_.emplace_back(size_bounds, CalculateVerticalLayout(size_bounds));
++  layouts_.emplace_back(size_bounds,
++                        CalculateVerticalLayout(size_bounds, std::nullopt));
 +  return &layouts_.back().second;
 +}
 +
@@ -227,7 +243,8 @@
 +
 +views::ProposedLayout
 +UnpinnedTabContainerViewVerticalLayout::CalculateVerticalLayout(
-+    const views::SizeBounds& size_bounds) const {
++    const views::SizeBounds& size_bounds,
++    std::optional<tab_groups::TabGroupId> focused_group_id) const {
    views::ProposedLayout layouts;
    if (!UnpinnedTabContainerView().collection_node_) {
      return layouts;
@@ -245,7 +262,7 @@
  
  namespace views {
  class SizeBounds;
-@@ -24,11 +28,32 @@ class UnpinnedTabContainerViewVerticalLa
+@@ -24,6 +28,11 @@ class UnpinnedTabContainerViewVerticalLa
  
    // views::LayoutManagerBase:
    gfx::Size GetMinimumSize(const views::View* host) const override;
@@ -256,18 +273,23 @@
 +      const views::SizeBounds& available_size) const override;
  
   protected:
-   // views::LayoutManagerBase:
+   // UnpinnedTabContainerView::LayoutManager:
+@@ -31,6 +40,25 @@ class UnpinnedTabContainerViewVerticalLa
    views::ProposedLayout CalculateProposedLayout(
-       const views::SizeBounds& size_bounds) const override;
+       const views::SizeBounds& size_bounds,
+       std::optional<tab_groups::TabGroupId> focused_group_id) const override;
++  // views::LayoutManagerBase:
 +  void OnLayoutChanged() override;
 +
 + private:
 +  // Chromium's CalculateProposedLayout body, renamed so that its result can
 +  // be remembered (I1).
 +  views::ProposedLayout CalculateVerticalLayout(
-+      const views::SizeBounds& size_bounds) const;
-+  // CalculateVerticalLayout(), remembered (I1); null while a drag runs or a
-+  // group is focused. Valid until the next call.
++      const views::SizeBounds& size_bounds,
++      std::optional<tab_groups::TabGroupId> focused_group_id) const;
++  // CalculateVerticalLayout() with no group focused, remembered (I1); null
++  // while a drag runs, a group is focused or a focus change animates. Valid
++  // until the next call.
 +  const views::ProposedLayout* RememberedVerticalLayout(
 +      const views::SizeBounds& size_bounds) const;
 +

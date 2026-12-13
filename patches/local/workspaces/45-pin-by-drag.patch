@@ -1,6 +1,6 @@
 --- a/chrome/browser/ui/views/frame/base_tab_strip_region_view.cc
 +++ b/chrome/browser/ui/views/frame/base_tab_strip_region_view.cc
-@@ -409,6 +409,13 @@ TabDragTarget* BaseTabStripRegionView::G
+@@ -500,6 +500,13 @@ TabDragTarget* BaseTabStripRegionView::G
      return nullptr;
    }
    gfx::Rect tab_strip_draggable_bounds = GetTabStripDraggableBounds();
@@ -16,7 +16,7 @@
    }
 --- a/chrome/browser/ui/views/tabs/common/tab_strip_collection_controller.cc
 +++ b/chrome/browser/ui/views/tabs/common/tab_strip_collection_controller.cc
-@@ -640,8 +640,23 @@ TabStripCollectionController::CreateUnpi
+@@ -715,8 +715,23 @@ TabStripCollectionController::CreateUnpi
        !workspaces::WorkspaceService::From(browser)) {
      return nullptr;
    }
@@ -44,15 +44,15 @@
  void TabStripCollectionController::TabGroupFocusChanged(
 --- a/chrome/browser/ui/views/tabs/common/tab_strip_collection_controller.h
 +++ b/chrome/browser/ui/views/tabs/common/tab_strip_collection_controller.h
-@@ -18,6 +18,7 @@
- #include "chrome/browser/ui/views/tabs/tab/tab_context_menu_controller.h"
+@@ -23,6 +23,7 @@
+ #include "components/tab_groups/tab_group_color.h"
  #include "components/tab_groups/tab_group_id.h"
  #include "ui/base/models/list_selection_model.h"
 +#include "ui/views/view_tracker.h"
  
+ class BrowserAnimationController;
  class BrowserFrameView;
- class BrowserView;
-@@ -25,6 +26,7 @@ class ExpandOnHoverLock;
+@@ -32,6 +33,7 @@ class ExpandOnHoverLock;
  class HorizontalTabClosingHelper;
  class RootTabCollectionNode;
  class TabCollectionNode;
@@ -60,7 +60,7 @@
  class TabGroup;
  class TabHoverCardController;
  
-@@ -155,6 +157,12 @@ class TabStripCollectionController : pub
+@@ -185,6 +187,12 @@ class TabStripCollectionController : pub
    // Workspaces is on right now: the settings toggle can switch it on later,
    // and the section hides itself while it is off.
    std::unique_ptr<views::View> CreateUnpinnedHeader();
@@ -73,7 +73,7 @@
  
    void TabGroupFocusChanged(
        std::optional<tab_groups::TabGroupId> new_focused_group_id,
-@@ -208,6 +216,8 @@ class TabStripCollectionController : pub
+@@ -254,6 +262,8 @@ class TabStripCollectionController : pub
    const raw_ref<RootTabCollectionNode> root_node_;
    const raw_ref<TabDragHandler> drag_handler_;
    raw_ptr<TabHoverCardController> hover_card_controller_;

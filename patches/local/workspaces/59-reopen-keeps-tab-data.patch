@@ -1,6 +1,6 @@
 --- a/chrome/browser/ui/browser_live_tab_context.cc
 +++ b/chrome/browser/ui/browser_live_tab_context.cc
-@@ -219,6 +219,10 @@ std::map<std::string, std::string> Brows
+@@ -228,6 +228,10 @@ std::map<std::string, std::string> Brows
    // session file is rebuilt from that map, and must never carry it.
    extra_data[workspaces::kArchiveIdExtraDataKey] =
        workspaces::ArchiveIdForTab(tab_strip_model_->GetWebContentsAt(index));
@@ -11,7 +11,7 @@
  
    return extra_data;
  }
-@@ -452,8 +456,18 @@ sessions::LiveTab* BrowserLiveTabContext
+@@ -472,8 +476,18 @@ sessions::LiveTab* BrowserLiveTabContext
        // Helium Workspaces (LOCAL.md 66): into the workspace it was closed from.
        group_id = workspaces::OpenRestoredSavedGroup(
            browser, saved_group_id.value(), tab.extra_data);
@@ -32,37 +32,30 @@
        // group or window context. This is to enforce that SavedTabGroups are
 --- a/chrome/browser/ui/tab_ui_helper.cc
 +++ b/chrome/browser/ui/tab_ui_helper.cc
-@@ -129,6 +129,17 @@ base::CallbackListSubscription TabUIHelp
+@@ -162,19 +162,21 @@ base::CallbackListSubscription TabUIHelp
  }
  
  std::u16string TabUIHelper::GetTitle() const {
-+  // Helium Workspaces (E11): a title the user typed wins over the page's own.
-+  // One hook here rather than one per consumer -- tab_data.cc, tab search and
+-  if (pending_navigation_state_.has_value()) {
+-    return pending_navigation_state_->title;
+-  }
+-
+   // Helium Workspaces (E11): a title the user typed wins over the page's own.
+   // One hook here rather than one per consumer -- tab_data.cc, tab search and
+-  // the hover card all read this function.
 +  // the hover card all read this function. First, before a deferred saved-
 +  // group tab's stored title: a reopened group's tabs stay deferred until
 +  // clicked, and their names come back with them (E18.2, LOCAL.md 68).
-+  if (const workspaces::WorkspaceTabData* const workspace_data =
-+          workspaces::WorkspaceTabData::FromWebContents(web_contents());
-+      workspace_data && !workspace_data->custom_title().empty()) {
-+    return base::UTF8ToUTF16(workspace_data->custom_title());
-+  }
-+
-   if (auto* tab_features = tab().GetTabFeatures()) {
-     const tab_groups::SavedTabGroupWebContentsListener* wc_listener =
-         tab_features->saved_tab_group_web_contents_listener();
-@@ -140,15 +151,6 @@ std::u16string TabUIHelper::GetTitle() c
-     }
+   if (const workspaces::WorkspaceTabData* const workspace_data =
+           workspaces::WorkspaceTabData::FromWebContents(web_contents());
+       workspace_data && !workspace_data->custom_title().empty()) {
+     return base::UTF8ToUTF16(workspace_data->custom_title());
    }
  
--  // Helium Workspaces (E11): a title the user typed wins over the page's own.
--  // One hook here rather than one per consumer -- tab_data.cc, tab search and
--  // the hover card all read this function.
--  if (const workspaces::WorkspaceTabData* const workspace_data =
--          workspaces::WorkspaceTabData::FromWebContents(web_contents());
--      workspace_data && !workspace_data->custom_title().empty()) {
--    return base::UTF8ToUTF16(workspace_data->custom_title());
--  }
--
++  if (pending_navigation_state_.has_value()) {
++    return pending_navigation_state_->title;
++  }
++
    const std::u16string& contents_title = web_contents()->GetTitle();
    if (!contents_title.empty()) {
      return contents_title;

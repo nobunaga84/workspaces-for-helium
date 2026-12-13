@@ -1,0 +1,156 @@
+--- a/chrome/browser/ui/tabs/workspaces/workspace_guest.cc
++++ b/chrome/browser/ui/tabs/workspaces/workspace_guest.cc
+@@ -113,13 +113,11 @@ std::u16string BoxLine(content::BrowserC
+ void WatchBoxList(content::BrowserContext* context,
+                   PrefChangeRegistrar* registrar,
+                   base::RepeatingClosure changed) {
+-  PrefService* const prefs = user_prefs::UserPrefs::Get(context);
+-  if (!BoxesOn() || !registrar->IsEmpty() ||
+-      !prefs->FindPreference(containers::prefs::kContainersList)) {
+-    return;
++  if (BoxesOn()) {
++    prefs::WatchPrefOnce(user_prefs::UserPrefs::Get(context), registrar,
++                         containers::prefs::kContainersList,
++                         std::move(changed));
+   }
+-  registrar->Init(prefs);
+-  registrar->Add(containers::prefs::kContainersList, std::move(changed));
+ }
+ 
+ std::u16string TitleWithGuestBox(content::WebContents* contents,
+--- a/chrome/browser/ui/tabs/workspaces/workspace_prefs.cc
++++ b/chrome/browser/ui/tabs/workspaces/workspace_prefs.cc
+@@ -12,10 +12,12 @@
+ #include <utility>
+ #include <vector>
+ 
++#include "base/functional/callback.h"
+ #include "base/logging.h"
+ #include "base/time/time.h"
+ #include "base/values.h"
+ #include "chrome/browser/ui/tabs/workspaces/workspace_stamping.h"
++#include "components/prefs/pref_change_registrar.h"
+ #include "components/prefs/pref_registry_simple.h"
+ #include "components/prefs/pref_service.h"
+ #include "components/prefs/scoped_user_pref_update.h"
+@@ -672,4 +674,15 @@ LittleWindowRect LittleWindowBounds(int
+           work_y + (work_height - height) / 2, width, height};
+ }
+ 
++void WatchPrefOnce(PrefService* prefs,
++                   PrefChangeRegistrar* registrar,
++                   const std::string& pref,
++                   base::RepeatingClosure changed) {
++  if (!registrar->IsEmpty() || !prefs->FindPreference(pref)) {
++    return;
++  }
++  registrar->Init(prefs);
++  registrar->Add(pref, std::move(changed));
++}
++
+ }  // namespace workspaces::prefs
+--- a/chrome/browser/ui/tabs/workspaces/workspace_prefs.h
++++ b/chrome/browser/ui/tabs/workspaces/workspace_prefs.h
+@@ -11,11 +11,13 @@
+ #include <string_view>
+ #include <vector>
+ 
++#include "base/functional/callback_forward.h"
+ #include "base/time/time.h"
+ #include "base/values.h"
+ // SiteRule (C5); ":stamping" is already this target's dependency.
+ #include "chrome/browser/ui/tabs/workspaces/workspace_stamping.h"
+ 
++class PrefChangeRegistrar;
+ class PrefRegistrySimple;
+ class PrefService;
+ 
+@@ -482,6 +484,15 @@ struct ImportedValues {
+ ImportedValues ApplyImportedValues(PrefService* prefs,
+                                    const base::DictValue& values);
+ 
++// `changed` runs at every change of `pref`, through `registrar`. It registers
++// once and only what exists: nothing happens on a registrar that already
++// watches something, nor for a pref this profile does not have
++// (PrefChangeRegistrar::Add CHECKs on both).
++void WatchPrefOnce(PrefService* prefs,
++                   PrefChangeRegistrar* registrar,
++                   const std::string& pref,
++                   base::RepeatingClosure changed);
++
+ }  // namespace workspaces::prefs
+ 
+ #endif  // CHROME_BROWSER_UI_TABS_WORKSPACES_WORKSPACE_PREFS_H_
+--- a/chrome/browser/ui/tabs/workspaces/workspace_prefs_unittest.cc
++++ b/chrome/browser/ui/tabs/workspaces/workspace_prefs_unittest.cc
+@@ -9,10 +9,13 @@
+ #include <utility>
+ #include <vector>
+ 
++#include "base/functional/bind.h"
+ #include "base/strings/string_number_conversions.h"
+ #include "base/time/time.h"
+ #include "base/values.h"
+ #include "chrome/browser/ui/tabs/workspaces/workspace_stamping.h"
++#include "components/prefs/pref_change_registrar.h"
++#include "components/prefs/pref_registry_simple.h"
+ #include "components/prefs/pref_service.h"
+ #include "components/prefs/testing_pref_service.h"
+ #include "testing/gtest/include/gtest/gtest.h"
+@@ -1265,5 +1268,56 @@ TEST(WorkspacePrefsTest, AnImportKeepsTh
+   EXPECT_FALSE(pref_service.GetBoolean(kHeliumWorkspacesLittleWindow));
+ }
+ 
++// WatchPrefOnce: what the workspace bar watches Helium's container list with
++// (workspace_guest.cc, WatchBoxList). No screen in this build changes that
++// list while the browser runs, so these tests are that code's only run.
++constexpr char kWatchedList[] = "test.watched_list";
++
++TEST(WorkspacePrefsTest, WatchPrefOnceRunsAtEveryChange) {
++  TestingPrefServiceSimple pref_service;
++  pref_service.registry()->RegisterListPref(kWatchedList);
++  PrefChangeRegistrar registrar;
++  int changes = 0;
++  WatchPrefOnce(&pref_service, &registrar, kWatchedList,
++                base::BindRepeating([](int* count) { ++*count; }, &changes));
++  EXPECT_TRUE(registrar.IsObserved(kWatchedList));
++  EXPECT_EQ(changes, 0);
++
++  pref_service.SetList(kWatchedList, base::ListValue().Append("one box"));
++  EXPECT_EQ(changes, 1);
++  // The box deleted again: a second change.
++  pref_service.SetList(kWatchedList, base::ListValue());
++  EXPECT_EQ(changes, 2);
++}
++
++TEST(WorkspacePrefsTest, WatchPrefOnceRegistersOnce) {
++  TestingPrefServiceSimple pref_service;
++  pref_service.registry()->RegisterListPref(kWatchedList);
++  PrefChangeRegistrar registrar;
++  int first = 0;
++  int second = 0;
++  WatchPrefOnce(&pref_service, &registrar, kWatchedList,
++                base::BindRepeating([](int* count) { ++*count; }, &first));
++  // A second Add of the same pref would CHECK; the first watcher stays.
++  WatchPrefOnce(&pref_service, &registrar, kWatchedList,
++                base::BindRepeating([](int* count) { ++*count; }, &second));
++
++  pref_service.SetList(kWatchedList, base::ListValue().Append("one box"));
++  EXPECT_EQ(first, 1);
++  EXPECT_EQ(second, 0);
++}
++
++TEST(WorkspacePrefsTest, WatchPrefOnceLeavesAMissingPrefAlone) {
++  // A profile without the pref (Helium's containers not compiled in): Add
++  // would CHECK, so nothing is registered and the registrar stays unused.
++  TestingPrefServiceSimple pref_service;
++  PrefChangeRegistrar registrar;
++  int changes = 0;
++  WatchPrefOnce(&pref_service, &registrar, kWatchedList,
++                base::BindRepeating([](int* count) { ++*count; }, &changes));
++  EXPECT_TRUE(registrar.IsEmpty());
++  EXPECT_EQ(changes, 0);
++}
++
+ }  // namespace
+ }  // namespace workspaces::prefs

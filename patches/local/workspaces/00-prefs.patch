@@ -1,6 +1,6 @@
 --- a/chrome/browser/prefs/BUILD.gn
 +++ b/chrome/browser/prefs/BUILD.gn
-@@ -125,6 +125,7 @@ source_set("impl") {
+@@ -127,6 +127,7 @@ source_set("impl") {
      "//chrome/browser/ui/side_search",
      "//chrome/browser/ui/startup",
      "//chrome/browser/ui/startup:startup_tab",
@@ -10,15 +10,15 @@
      "//chrome/browser/ui/webui/accessibility",
 --- a/chrome/browser/prefs/browser_prefs.cc
 +++ b/chrome/browser/prefs/browser_prefs.cc
-@@ -96,6 +96,7 @@
- #include "chrome/browser/ui/safety_hub/safety_hub_prefs.h"
+@@ -101,6 +101,7 @@
+ #include "chrome/browser/ui/side_panel/side_panel_prefs.h"
  #include "chrome/browser/ui/tabs/organizer/organizer_prefs.h"
  #include "chrome/browser/ui/tabs/tab_strip_prefs.h"
 +#include "chrome/browser/ui/tabs/workspaces/workspace_prefs.h"
  #include "chrome/browser/ui/toolbar/chrome_labs/chrome_labs_prefs.h"
  #include "chrome/browser/ui/toolbar/chrome_location_bar_model_delegate.h"
  #include "chrome/browser/ui/toolbar/toolbar_pref_names.h"
-@@ -1941,6 +1942,7 @@ void RegisterProfilePrefs(user_prefs::Pr
+@@ -2265,6 +2266,7 @@ void RegisterProfilePrefs(user_prefs::Pr
    visited_url_ranking::GroupSuggestionsServiceImpl::RegisterProfilePrefs(
        registry);
    wallet::prefs::RegisterProfilePrefs(registry);

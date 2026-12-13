@@ -1,8 +1,8 @@
 --- a/chrome/browser/ui/tabs/existing_base_sub_menu_model.h
 +++ b/chrome/browser/ui/tabs/existing_base_sub_menu_model.h
-@@ -48,6 +48,12 @@ class ExistingBaseSubMenuModel : public
+@@ -53,6 +53,12 @@ class ExistingBaseSubMenuModel : public
+   static constexpr int kMinSplitTabMenuModelCommandId = 1701;
    static constexpr int kMinSplitTabSwapMenuModelCommandId = 1801;
-   static constexpr int kMinSplitViewLayoutMenuModelCommandId = 1901;
    static constexpr int kMinSplitTabMuteMenuModelCommandId = 2001;
 +  // Helium Workspaces. ExistingWorkspaceSubMenuModel does not derive from this
 +  // class, but it takes a range from this list anyway: the list is what stops

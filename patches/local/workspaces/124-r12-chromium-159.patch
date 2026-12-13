@@ -1,0 +1,142 @@
+--- a/chrome/browser/ui/tabs/tab_menu_model.cc
++++ b/chrome/browser/ui/tabs/tab_menu_model.cc
+@@ -448,6 +448,9 @@ void TabMenuModel::Build(tabs::TabHandle
+   // dividers too: off, the menu is Chromium's.
+   if (WorkspaceAnchorSubMenuModel::ShouldShowSubmenu(
+           tab_strip_->delegate()->GetBrowserWindowInterface())) {
++    // 159 builds the menu for a tab, not an index; ours take the index the
++    // tab has as the menu opens.
++    const int index = tab_strip_->GetIndexOfTab(context_tab_ptr);
+     AddSeparator(ui::NORMAL_SEPARATOR);
+     // E11: rename, as a plain item where the owner looks for it. C16: the
+     // emoji drawn in place of the favicon, beside the name.
+@@ -504,7 +507,7 @@ void TabMenuModel::Build(tabs::TabHandle
+         workspaces::WorkspaceService::From(
+             tab_strip_->delegate()->GetBrowserWindowInterface());
+     const std::string site =
+-        service->RuleSiteOf(tab_strip_->GetTabAtIndex(index));
++        service->RuleSiteOf(context_tab_ptr);
+     const std::vector<workspaces::prefs::WorkspaceEntry> entries =
+         service->GetWorkspaces();
+     const auto entry =
+@@ -574,7 +577,7 @@ void TabMenuModel::Build(tabs::TabHandle
+   // C11a: the right-clicked tab's group as a workspace of its own -- shown
+   // only when the whole group can move there (D13).
+   if (const std::optional<tab_groups::TabGroupId> group =
+-          tab_strip_->GetTabGroupForTab(index)) {
++          context_tab_ptr->GetGroup()) {
+     const workspaces::WorkspaceService* const service =
+         workspaces::WorkspaceService::From(
+             tab_strip_->delegate()->GetBrowserWindowInterface());
+--- a/chrome/browser/ui/tabs/tab_strip_model.cc
++++ b/chrome/browser/ui/tabs/tab_strip_model.cc
+@@ -207,6 +207,18 @@ void RecordToggleFocusGroupMetrics(bool
+ bool ShouldActivateWindowForContextMenuCommand(
+     TabStripModel::ContextMenuCommand command_id) {
+   switch (command_id) {
++    // Helium Workspaces: TabStripCollectionController runs ours before the
++    // model sees them, and a submenu parent never runs, so none raises the
++    // window -- as none did before 159 added this switch.
++    case TabStripModel::CommandMoveToWorkspace:
++    case TabStripModel::CommandAnchorTab:
++    case TabStripModel::CommandRenameTab:
++    case TabStripModel::CommandPinToWorkspace:
++    case TabStripModel::CommandSnoozeTab:
++    case TabStripModel::CommandSetTabEmoji:
++    case TabStripModel::CommandMakeGroupWorkspace:
++    case TabStripModel::CommandSiteRule:
++      return false;
+     case TabStripModel::CommandCloseTab:
+     case TabStripModel::CommandCloseOtherTabs:
+     case TabStripModel::CommandCloseTabsToRight:
+@@ -3029,7 +3041,8 @@ bool TabStripModel::IsContextMenuCommand
+       return true;
+ 
+     case CommandPinToWorkspace:
+-      return workspaces::CanPinToWorkspace(*this, context_index);
++      return workspaces::CanPinToWorkspace(*this,
++                                           GetIndexOfTab(context_tab_ptr));
+ 
+     case CommandNewTabToRight:
+     case CommandCloseTab:
+--- a/chrome/browser/ui/views/tabs/common/tab_strip_view.h
++++ b/chrome/browser/ui/views/tabs/common/tab_strip_view.h
+@@ -182,6 +182,9 @@ class TabStripView final : public views:
+   PrefService* GetPrefs() const;
+ 
+   friend class TabStripViewLayout;
++  // Helium Workspaces (115): a space switch puts the active tab back in
++  // view with ScrollToFitTabs(), private since 159.
++  friend class WorkspacePinnedSectionView;
+ 
+   PrefChangeRegistrar pref_change_registrar_;
+   const TabStripOrientation orientation_;
+--- a/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.h
++++ b/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.h
+@@ -96,10 +96,6 @@ class UnpinnedTabContainerView
+   base::CallbackListSubscription RegisterLeadingEdgePaintScheduledCallback(
+       base::RepeatingClosure callback);
+ 
+- protected:
+-  // views::View:
+-  void OnDidSchedulePaint(const gfx::Rect& rect) override;
+-
+   // Helium Workspaces (E15b): the nearest ScrollView above `view`, for this
+   // container and the groups in it. The scroll view's contents is not this
+   // container but a box holding the pinned section above it, and
+@@ -107,6 +103,10 @@ class UnpinnedTabContainerView
+   // every drag in a group, CHECKed (LOCAL.md 49).
+   static views::ScrollView* NearestScrollView(const views::View& view);
+ 
++ protected:
++  // views::View:
++  void OnDidSchedulePaint(const gfx::Rect& rect) override;
++
+  private:
+   friend class UnpinnedTabContainerViewVerticalLayout;
+   friend class UnpinnedTabContainerViewHorizontalLayout;
+--- a/chrome/browser/ui/views/tabs/vertical/workspace_link_preview.cc
++++ b/chrome/browser/ui/views/tabs/vertical/workspace_link_preview.cc
+@@ -125,7 +125,7 @@ const char* CannotShowReason(content::We
+   if (!tab->CanShowModalUI()) {
+     return "a dialog is up";
+   }
+-  if (!tab->GetTabFeatures() || !tab->GetTabFeatures()->tab_dialog_manager()) {
++  if (!tabs::TabDialogManager::From(tab)) {
+     return "no dialog manager";
+   }
+   // The card's load is browser-initiated.
+@@ -319,8 +319,7 @@ WorkspaceLinkPreview::WorkspaceLinkPrevi
+   // (chrome_webui_dialog.cc does the same).
+   web_view_->SetPreferredSize(gfx::Size(1, 1));
+ 
+-  tabs::TabDialogManager* const manager =
+-      tab->GetTabFeatures()->tab_dialog_manager();
++  tabs::TabDialogManager* const manager = tabs::TabDialogManager::From(tab);
+   widget_ = manager->CreateTabScopedDialog(this);
+   widget_->MakeCloseSynchronous(base::BindOnce(&WorkspaceLinkPreview::OnClose,
+                                                base::Unretained(this)));
+--- a/chrome/browser/ui/views/tabs/vertical/workspace_pinned_section_view.cc
++++ b/chrome/browser/ui/views/tabs/vertical/workspace_pinned_section_view.cc
+@@ -4468,7 +4468,8 @@ void WorkspacePinnedSectionView::UpdateD
+                      : workspaces::ListRowHeight();
+       drag_scroll_.OnDraggedTabPositionUpdated(
+           *scroll_view,
+-          gfx::Rect(0, y - height / 2, scroll_view->width(), height));
++          gfx::Rect(0, y - height / 2, scroll_view->width(), height),
++          scroll_view->GetLocalBounds());
+     }
+   }
+   // C8: what a held drag would open -- a closed folder it would go into (the
+--- a/chrome/browser/ui/views/tabs/vertical/workspace_rail_view.cc
++++ b/chrome/browser/ui/views/tabs/vertical/workspace_rail_view.cc
+@@ -2222,7 +2222,8 @@ void WorkspaceRailView::ShowWorkspaceMen
+   context_menu_model_->AddItemWithStringIdAndIcon(
+       kMenuCommandMoveDown,
+       column ? IDS_HELIUM_WORKSPACE_MOVE_DOWN : IDS_HELIUM_WORKSPACE_MOVE_RIGHT,
+-      MenuIcon(column ? kArrowDownwardIcon : vector_icons::kArrowForwardIcon));
++      MenuIcon(column ? vector_icons::kArrowDownwardIcon
++                       : vector_icons::kArrowForwardIcon));
+ 
+   // The ones that act on the workspace's TABS (E11, C32, C11b), in order of
+   // how much they take away: saving them as bookmarks takes nothing,

@@ -1,0 +1,53 @@
+--- a/chrome/browser/ui/views/tabs/tab/BUILD.gn
++++ b/chrome/browser/ui/views/tabs/tab/BUILD.gn
+@@ -67,8 +67,10 @@ source_set("impl") {
+     "//chrome/browser/ui/tabs/saved_tab_groups",
+ 
+     # Helium Workspaces (wish 9 step 3): a guest's box in its row's
+-    # accessible name (tab_accessibility.cc). A leaf.
++    # accessible name (tab_accessibility.cc), a leaf; ":tab_data" for a
++    # title the user typed (E11).
+     "//chrome/browser/ui/tabs/workspaces:guest",
++    "//chrome/browser/ui/tabs/workspaces:tab_data",
+     "//chrome/browser/ui/user_education",
+     "//chrome/browser/ui/views:dotted_icon",
+     "//chrome/browser/ui/views/frame",
+--- a/chrome/browser/ui/views/tabs/tab/tab_accessibility.cc
++++ b/chrome/browser/ui/views/tabs/tab/tab_accessibility.cc
+@@ -4,8 +4,10 @@
+ 
+ #include "chrome/browser/ui/views/tabs/tab/tab_accessibility.h"
+ 
++#include <string>
+ #include <utility>
+ 
++#include "base/strings/utf_string_conversions.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/location_bar/location_bar.h"
+ #include "chrome/browser/ui/performance_controls/tab_resource_usage_tab_helper.h"
+@@ -15,6 +17,7 @@
+ #include "chrome/browser/ui/tabs/tab_group_model.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/tabs/workspaces/workspace_guest.h"
++#include "chrome/browser/ui/tabs/workspaces/workspace_session_data.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+ #include "chrome/browser/ui/views/frame/tab_strip_region_view.h"
+ #include "chrome/browser/ui/views/permissions/chip/chip_controller.h"
+@@ -106,9 +109,15 @@ std::u16string GetAccessibleTabLabel(con
+       is_for_tab ? controller->GetTitleForTab(tab->GetHandle())
+                  : controller->GetWindowTitleForTab(tab->GetHandle());
+ 
+-  // Helium Workspaces (wish 9 step 3): a guest's row names its container
+-  // to a screen reader too, as its drawn title does (TabUIHelper::GetTitle).
++  // Helium Workspaces: a screen reader hears the row's drawn title
++  // (TabUIHelper::GetTitle): a title the user typed wins over the page's own
++  // (E11), and a guest's row names its container (wish 9 step 3).
+   if (is_for_tab) {
++    if (const std::string typed =
++            workspaces::CustomTitleForTab(tab->GetContents());
++        !typed.empty()) {
++      title = base::UTF8ToUTF16(typed);
++    }
+     title = workspaces::TitleWithGuestBox(tab->GetContents(), tab->IsPinned(),
+                                           std::move(title));
+   }

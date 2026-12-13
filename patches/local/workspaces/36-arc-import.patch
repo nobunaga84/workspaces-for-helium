@@ -193,17 +193,23 @@
    //
 --- a/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view_vertical_layout.cc
 +++ b/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view_vertical_layout.cc
-@@ -116,9 +116,6 @@ UnpinnedTabContainerViewVerticalLayout::
+@@ -115,15 +115,6 @@ UnpinnedTabContainerViewVerticalLayout::
                                ? (size_bounds.width() - (x + horizontal_padding))
                                : size_bounds.width(),
                            child_height_bound);
 -    gfx::Rect bounds = gfx::Rect(child->GetPreferredSize(child_size_bounds));
 -    bounds.set_x(x);
+-    // Hidden children keep the full width too, so a focus transition only
+-    // tweens their height when blending the focused and unfocused layouts.
+-    if (size_bounds.width().is_bounded()) {
+-      bounds.set_width(size_bounds.width().value() - bounds.x() -
+-                       horizontal_padding);
+-    }
 -
      auto drag_data =
          UnpinnedTabContainerView().GetVisualDataForDraggedView(*child);
      bool should_show_child = IsChildVisibleInContainer(focused_group_id, child);
-@@ -129,14 +126,25 @@ UnpinnedTabContainerViewVerticalLayout::
+@@ -134,14 +125,31 @@ UnpinnedTabContainerViewVerticalLayout::
                              UnpinnedTabContainerView().collection_node_,
                              child_index);
  
@@ -227,28 +233,34 @@
  
 +    gfx::Rect bounds = gfx::Rect(child->GetPreferredSize(child_size_bounds));
 +    bounds.set_x(x);
++    // Hidden children keep the full width too, so a focus transition only
++    // tweens their height when blending the focused and unfocused layouts.
++    if (size_bounds.width().is_bounded()) {
++      bounds.set_width(size_bounds.width().value() - bounds.x() -
++                       horizontal_padding);
++    }
      bounds.set_y(drag_data ? drag_data->offset.y() : height);
- 
-     if (size_bounds.width().is_bounded()) {
+     layouts.child_layouts.emplace_back(child, true, bounds);
+     height += bounds.height() + kTabVerticalPadding;
 --- a/chrome/browser/ui/views/tabs/vertical/BUILD.gn
 +++ b/chrome/browser/ui/views/tabs/vertical/BUILD.gn
-@@ -15,6 +15,7 @@ source_set("vertical") {
+@@ -14,6 +14,7 @@ source_set("vertical") {
+     "vertical_tab_strip_focus_swipe_controller.h",
      "vertical_tab_strip_scroll_bar.h",
-     "vertical_tab_strip_segmented_control.h",
      "vertical_tab_strip_top_container.h",
 +    "workspace_arc_importer.h",
      "workspace_rail_view.h",
    ]
  
-@@ -47,6 +48,7 @@ source_set("impl") {
+@@ -45,6 +46,7 @@ source_set("impl") {
+     "vertical_tab_strip_focus_swipe_controller.cc",
      "vertical_tab_strip_scroll_bar.cc",
-     "vertical_tab_strip_segmented_control.cc",
      "vertical_tab_strip_top_container.cc",
 +    "workspace_arc_importer.cc",
      "workspace_rail_view.cc",
    ]
  
-@@ -71,7 +73,17 @@ source_set("impl") {
+@@ -69,7 +71,17 @@ source_set("impl") {
      "//chrome/browser/ui/tabs/organizer:impl",
      "//chrome/browser/ui/tabs/saved_tab_groups",
      "//chrome/browser/ui/tabs/workspaces",

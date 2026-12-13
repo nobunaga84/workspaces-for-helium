@@ -8,7 +8,7 @@
  #include "chrome/browser/ui/ui_features.h"
  #include "chrome/browser/ui/unload_controller.h"
  #include "chrome/browser/ui/user_education/browser_user_education_interface.h"
-@@ -441,6 +442,32 @@ bool BrowserTabStripModelDelegate::IsTab
+@@ -446,6 +447,32 @@ bool BrowserTabStripModelDelegate::IsTab
           (service->IsTabVisible(tab) && !service->IsDrawnAsPinnedRow(tab));
  }
  
@@ -43,7 +43,7 @@
    // IsEnabled() because anchors are dormant while Workspaces is off (E10b):
 --- a/chrome/browser/ui/browser_tab_strip_model_delegate.h
 +++ b/chrome/browser/ui/browser_tab_strip_model_delegate.h
-@@ -86,6 +86,8 @@ class BrowserTabStripModelDelegate : pub
+@@ -87,6 +87,8 @@ class BrowserTabStripModelDelegate : pub
    BrowserWindowInterface* GetBrowserWindowInterface() override;
    bool IsTabVisibleInActiveWorkspace(
        const tabs::TabInterface* tab) const override;
@@ -54,10 +54,14 @@
                                          const char* via) override;
 --- a/chrome/browser/ui/tabs/tab_strip_model.cc
 +++ b/chrome/browser/ui/tabs/tab_strip_model.cc
-@@ -4714,39 +4714,9 @@ void TabStripModel::SelectRelativeTabCyc
+@@ -5022,43 +5022,9 @@ void TabStripModel::SelectRelativeTabCyc
  
  void TabStripModel::SelectMRUTab(TabRelativeDirection direction,
                                   TabStripUserGestureDetails detail) {
+-  if (empty()) {
+-    return;
+-  }
+-
 -  if (mru_cycle_list_.empty()) {
 -    BrowserWindowInterface* browser =
 -        GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
@@ -97,7 +101,7 @@
  }
  
  void TabStripModel::StopMRUCycling() {
-@@ -4785,7 +4755,9 @@ void TabStripModel::SelectRelativeTab(Ta
+@@ -5089,7 +5055,9 @@ void TabStripModel::SelectRelativeTab(Ta
      // Asked through delegate_, never WorkspaceService directly (no GN cycle).
      // The loop below stops at start_index, so a workspace with nothing
      // selectable falls through to "activate nothing" rather than spinning.
@@ -118,7 +122,7 @@
  #include "chrome/browser/ui/tabs/tab_enums.h"
  #include "chrome/common/buildflags.h"
  #include "components/sessions/core/session_id.h"
-@@ -232,6 +233,28 @@ class TabStripModelDelegate {
+@@ -235,6 +236,28 @@ class TabStripModelDelegate {
      return true;
    }
  

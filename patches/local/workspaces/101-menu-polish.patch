@@ -1,6 +1,6 @@
 --- a/chrome/browser/ui/tabs/tab_menu_model.cc
 +++ b/chrome/browser/ui/tabs/tab_menu_model.cc
-@@ -462,43 +462,64 @@ void TabMenuModel::Build(int index) {
+@@ -442,43 +442,64 @@ void TabMenuModel::Build(tabs::TabHandle
      }
    }
  
@@ -98,7 +98,7 @@
      const workspaces::WorkspaceService* const service =
          workspaces::WorkspaceService::From(
              tab_strip_->delegate()->GetBrowserWindowInterface());
-@@ -520,32 +541,6 @@ void TabMenuModel::Build(int index) {
+@@ -500,32 +521,6 @@ void TabMenuModel::Build(tabs::TabHandle
      }
    }
  
@@ -129,11 +129,11 @@
 -  }
 -
    if (ExistingTabGroupSubMenuModel::ShouldShowSubmenu(
-           tab_strip_, index, tab_menu_model_delegate_)) {
+           tab_strip_, context_tab, tab_menu_model_delegate_)) {
      // Create submenu with existing groups
-@@ -642,7 +637,7 @@ void TabMenuModel::Build(int index) {
+@@ -625,7 +620,7 @@ void TabMenuModel::Build(tabs::TabHandle
    AddSeparator(ui::NORMAL_SEPARATOR);
-   bool will_pin = tab_strip_->WillContextMenuPin(index);
+   bool will_pin = tab_strip_->WillContextMenuPin(context_tab);
    // Helium Workspaces (the owner, after C16's try): "Add to Favorites", so it
 -  // is told apart from "Pin to workspace" in the same menu, and
 +  // is told apart from "Pin to this workspace" in the same menu, and
