@@ -202,7 +202,7 @@
  
 --- /dev/null
 +++ b/chrome/browser/ui/views/tabs/vertical/workspace_sidebar_bubble.cc
-@@ -0,0 +1,35 @@
+@@ -0,0 +1,36 @@
 +// Copyright 2026 The Helium Authors
 +// You can use, redistribute, and/or modify this source code under
 +// the terms of the GPL-3.0 license that can be found in the LICENSE file.
@@ -213,6 +213,7 @@
 +
 +#include "base/logging.h"
 +#include "chrome/browser/ui/views/frame/browser_view.h"
++#include "chrome/browser/ui/views/helium/zen_mode_controller.h"
 +#include "ui/base/models/dialog_model.h"
 +#include "ui/views/bubble/bubble_dialog_model_host.h"
 +#include "ui/views/view_utils.h"
@@ -228,8 +229,8 @@
 +       view = view->parent()) {
 +    browser_view = views::AsViewClass<BrowserView>(view);
 +  }
-+  if (browser_view && browser_view->IsZenModeEnabledForLayout() &&
-+      !browser_view->IsZenModeSideChromePinned() &&
++  if (browser_view && browser_view->zen_mode().IsEnabled() &&
++      !browser_view->zen_mode().IsSideChromePinned() &&
 +      anchor != browser_view->contents_container()) {
 +    LOG(INFO) << "[workspaces] zen: box over the page";
 +    anchor = browser_view->contents_container();

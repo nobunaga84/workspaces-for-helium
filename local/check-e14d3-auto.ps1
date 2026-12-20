@@ -506,10 +506,11 @@ http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), functools.parti
     Say ("      F: the bubble: " + (PressIn '^OK$' 10))
     Alive
 
-    # C's set-up pages and D's control, in Work.
-    Start-Process $exe -ArgumentList @("--user-data-dir=$prof", (Url "fav"), (Url "anchor"), (Url "group"), (Url "form"), (Url "ctrl")) | Out-Null
-    $miss = WaitTabs @("E14d3 fav", "E14d3 anchor", "E14d3 group", "E14d3 form", "E14d3 ctrl")
-    Obs "P: fav, anchor, group, form and ctrl are loaded tabs of Work" ($miss.Count -eq 0) "missing: $($miss -join ', ')"
+    # C's set-up pages, in Work. D's control opens just before D (R13): opened here, it sat untouched through C, and
+    # when C took over two minutes the 2-minute auto-archive closed it first (12-20: C took 2:32 on Dcheck).
+    Start-Process $exe -ArgumentList @("--user-data-dir=$prof", (Url "fav"), (Url "anchor"), (Url "group"), (Url "form")) | Out-Null
+    $miss = WaitTabs @("E14d3 fav", "E14d3 anchor", "E14d3 group", "E14d3 form")
+    Obs "P: fav, anchor, group and form are loaded tabs of Work" ($miss.Count -eq 0) "missing: $($miss -join ', ')"
     # The favorite: Chromium's Pin from the tab's menu, never the fork's "Pin to this workspace".
     Say ("      C: " + (ClickTab "E14d3 fav" -Right) + " fav's tab; " + (PressIn '^Add to Favorites'))
     $miss = WaitTabs @("E14d3 fav - Pinned") 10
@@ -535,6 +536,9 @@ http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), functools.parti
     Say ("      C: Example A " + (Press "Example A" 0x24))
     Obs "C: the pinned item's page opened ('pins: opened item')" (WaitLog "pins: opened item '" 15)
     # D's control: a close by hand, in Recently Closed and the archive.
+    Start-Process $exe -ArgumentList @("--user-data-dir=$prof", (Url "ctrl")) | Out-Null
+    $miss = WaitTabs @("E14d3 ctrl")
+    Obs "P: ctrl is a loaded tab of Work" ($miss.Count -eq 0) "missing: $($miss -join ', ')"
     $c = ClickTab "E14d3 ctrl"; $k = [E14d3Input]::Keys((Pid1), $false, 0x57)
     Obs "D: ctrl closed by hand -> '$manual'" (WaitCount $manual 1 10) "$c, Ctrl+W $k"
     Alive

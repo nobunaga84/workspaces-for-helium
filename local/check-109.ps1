@@ -24,6 +24,9 @@ param([ValidateSet("Default", "Dcheck")][Alias("OutDir")][string]$Build = "Defau
 #               not brought over -- no "brought" line, a page opened here instead; since R9 (Helium 0.22's shared
 #               Favorites) the pin also sleeps in the first window: three u13 pages, one of them a Favorite here
 #   R21  R2-21  a second launch: 30 workspaces, the sidebar collapsed (expand on hover off), the window 720 px tall:
+#               first drawn from a saved 500 px-wide window with Tab Search pinned (R13: that first layout reused a
+#               plan naming the pinned button moved to the toolbar -- a CHECK since 159, patch 125),
+#               then placed;
 #               "+" inside the window; the last chip (W30) pressed: it scrolls into the window, "+" still in; the wheel
 #               up over the column brings Home's chip back down; a picture of the window (<Tag>-r21.png); expand on
 #               hover turned on, the pointer on the bar: "+" still inside (a guard; <Tag>-r21-hover.png); the sidebar
@@ -398,6 +401,10 @@ p = sys.argv[1]
 d = json.load(open(p, encoding='utf-8'))
 items = d['helium']['workspaces']['list']['items']
 items += [{'guid': 'r21-%02d' % i, 'title': 'W%02d' % i} for i in range(len(items) + 1, 31)]
+d.setdefault('toolbar', {})['pinned_actions'] = ['kActionTabSearch']
+w = d.setdefault('browser', {}).setdefault('window_placement', {'left': 40, 'top': 40, 'bottom': 760})
+w['right'] = w['left'] + 500
+w['maximized'] = False
 open(p, 'w', encoding='utf-8').write(json.dumps(d, ensure_ascii=False))
 '@
         & python -I -c $more "$dflt\Preferences"

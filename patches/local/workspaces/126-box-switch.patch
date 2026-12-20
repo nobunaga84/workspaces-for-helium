@@ -1,0 +1,187 @@
+--- a/chrome/browser/ui/tabs/workspaces/BUILD.gn
++++ b/chrome/browser/ui/tabs/workspaces/BUILD.gn
+@@ -211,10 +211,10 @@ source_set("box_swap") {
+ 
+   deps = [
+     ":containers",
++    ":guest",
+     ":tab_data",
+     ":workspaces",
+     "//base",
+-    "//brave/components/containers/core/common",
+     "//chrome/browser/profiles:profile",
+     "//chrome/browser/ui:browser_tabrestore",
+     "//chrome/browser/ui/browser_window",
+--- a/chrome/browser/ui/tabs/workspaces/workspace_box_swap.cc
++++ b/chrome/browser/ui/tabs/workspaces/workspace_box_swap.cc
+@@ -9,9 +9,7 @@
+ #include <optional>
+ #include <utility>
+ 
+-#include "base/feature_list.h"
+ #include "base/logging.h"
+-#include "brave/components/containers/core/common/features.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/browser_tabrestore.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+@@ -21,6 +19,7 @@
+ #include "chrome/browser/ui/tabs/tab_enums.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/tabs/workspaces/workspace_containers.h"
++#include "chrome/browser/ui/tabs/workspaces/workspace_guest.h"
+ #include "chrome/browser/ui/tabs/workspaces/workspace_service.h"
+ #include "chrome/browser/ui/tabs/workspaces/workspace_session_data.h"
+ #include "chrome/browser/ui/tabs/workspaces/workspace_tab_data.h"
+@@ -46,12 +45,12 @@ namespace {
+ // A box as a partition; nothing = no box, the profile's default partition.
+ using Box = std::optional<content::StoragePartitionConfig>;
+ 
+-// Whether swaps happen at all. Never with the Containers feature off (no page
+-// is in a box then, and SpaceBox() gives nothing), never in incognito
+-// (SpaceBox() gives nothing there, so every page would look misplaced).
++// Whether swaps happen at all: only while a workspace's box applies
++// (SpaceBoxesOn). With the feature off no page is in a box; with Helium's
++// switch off, or in incognito, SpaceBox() gives nothing, so every page in a
++// box would look misplaced and be moved out of it.
+ bool SwapsOn(Profile* profile) {
+-  return profile && !profile->IsOffTheRecord() &&
+-         base::FeatureList::IsEnabled(containers::features::kContainers);
++  return SpaceBoxesOn(profile);
+ }
+ 
+ // The box `tab`'s page is in. Fixed when its contents were made, asleep or
+--- a/chrome/browser/ui/tabs/workspaces/workspace_containers.cc
++++ b/chrome/browser/ui/tabs/workspaces/workspace_containers.cc
+@@ -85,8 +85,7 @@ std::optional<BoxLook> SpaceBoxLook(Prof
+ 
+ std::vector<BoxChoice> BoxChoices(Profile* profile) {
+   std::vector<BoxChoice> choices;
+-  if (!profile ||
+-      !base::FeatureList::IsEnabled(containers::features::kContainers)) {
++  if (!SpaceBoxesOn(profile)) {
+     return choices;
+   }
+   const containers::ContainersService* const service =
+--- a/chrome/browser/ui/tabs/workspaces/workspace_containers.h
++++ b/chrome/browser/ui/tabs/workspaces/workspace_containers.h
+@@ -60,8 +60,9 @@ struct BoxChoice {
+ };
+ 
+ // The boxes a workspace can name, in helium.containers.list order (the
+-// owner's choice: Helium's list only, no "New box..."). Empty when the
+-// Containers feature is off, so the bubble then shows no box row at all.
++// owner's choice: Helium's list only, no "New box..."). Empty while
++// SpaceBoxesOn() is false (the feature or Helium's switch off), so the bubble
++// then shows no box row at all -- and so never writes or forgets a box.
+ std::vector<BoxChoice> BoxChoices(Profile* profile);
+ 
+ }  // namespace workspaces
+--- a/chrome/browser/ui/tabs/workspaces/workspace_guest.cc
++++ b/chrome/browser/ui/tabs/workspaces/workspace_guest.cc
+@@ -43,9 +43,18 @@ std::string BoxIdOf(content::WebContents
+                    : std::string();
+ }
+ 
++bool SpaceBoxesOn(content::BrowserContext* context) {
++  if (!BoxesOn() || !context || context->IsOffTheRecord()) {
++    return false;
++  }
++  const PrefService* const prefs = user_prefs::UserPrefs::Get(context);
++  return prefs->FindPreference(containers::prefs::kContainersEnabled) &&
++         prefs->GetBoolean(containers::prefs::kContainersEnabled);
++}
++
+ std::string SpaceBoxId(content::BrowserContext* context,
+                        std::string_view guid) {
+-  if (!BoxesOn() || !context || context->IsOffTheRecord()) {
++  if (!SpaceBoxesOn(context)) {
+     return std::string();
+   }
+   const PrefService* const prefs = user_prefs::UserPrefs::Get(context);
+@@ -113,10 +122,19 @@ std::u16string BoxLine(content::BrowserC
+ void WatchBoxList(content::BrowserContext* context,
+                   PrefChangeRegistrar* registrar,
+                   base::RepeatingClosure changed) {
+-  if (BoxesOn()) {
+-    prefs::WatchPrefOnce(user_prefs::UserPrefs::Get(context), registrar,
+-                         containers::prefs::kContainersList,
+-                         std::move(changed));
++  if (!BoxesOn()) {
++    return;
++  }
++  PrefService* const prefs = user_prefs::UserPrefs::Get(context);
++  const bool first = registrar->IsEmpty();
++  prefs::WatchPrefOnce(prefs, registrar, containers::prefs::kContainersList,
++                       changed);
++  // The switch decides whether a workspace has a box at all (SpaceBoxesOn),
++  // so its flip changes who is a guest as a list change does. Only with the
++  // list's watch just added: a registrar already watching is left alone.
++  if (first && !registrar->IsEmpty() &&
++      prefs->FindPreference(containers::prefs::kContainersEnabled)) {
++    registrar->Add(containers::prefs::kContainersEnabled, std::move(changed));
+   }
+ }
+ 
+--- a/chrome/browser/ui/tabs/workspaces/workspace_guest.h
++++ b/chrome/browser/ui/tabs/workspaces/workspace_guest.h
+@@ -34,14 +34,21 @@ namespace workspaces {
+ // argument and when the Containers feature is off.
+ std::string BoxIdOf(content::WebContents* contents);
+ 
++// Whether a workspace's box applies at all: the Containers feature on and
++// Helium's own switch (helium.containers.enabled, its settings page) on, as
++// for Helium's "open new tabs in". False in an incognito profile. While it is
++// false a workspace keeps the box it names, unused (R13, the owner's choice A).
++bool SpaceBoxesOn(content::BrowserContext* context);
++
+ // The id of the box workspace `guid` names, while Helium's list holds it
+-// (prefs::ContainerInList). Empty for none, in an incognito profile and when
+-// the Containers feature is off.
++// (prefs::ContainerInList). Empty for none and while SpaceBoxesOn() is false.
+ std::string SpaceBoxId(content::BrowserContext* context, std::string_view guid);
+ 
+ // The box of `contents`' page when the page is a guest of workspace `guid`:
+ // its id, or an empty string for a page in no box. Nothing when the page is
+ // in the workspace's box -- every page is, with the Containers feature off.
++// With Helium's switch off a workspace has no box, so a page in a box is a
++// guest and a page in none is not.
+ std::optional<std::string> OwnBoxAsGuest(content::WebContents* contents,
+                                          std::string_view guid);
+ 
+@@ -53,17 +60,18 @@ std::u16string BoxName(content::BrowserC
+ // "Container: <name>" for a tooltip (a workspace chip, a pinned row).
+ std::u16string BoxLine(content::BrowserContext* context, std::string_view id);
+ 
+-// `title`, with its box's name in front when `contents` is a guest of the
+-// workspace it is tagged for: "Work · Inbox" (the owner's choice, 12-08). A
+-// Favorite -- `favorite`, a Chromium-pinned tab -- is in every workspace and
+-// never a guest (wish 9, choice 2).
+ // `changed` runs whenever Helium's own list of boxes changes (a box renamed,
+-// recoloured or deleted), for as long as `registrar` lives. Nothing with the
+-// feature off, without the list, or for a registrar already watching.
++// recoloured or deleted) or its switch flips (SpaceBoxesOn), for as long as
++// `registrar` lives. Nothing with the feature off, without the list, or for a
++// registrar already watching.
+ void WatchBoxList(content::BrowserContext* context,
+                   PrefChangeRegistrar* registrar,
+                   base::RepeatingClosure changed);
+ 
++// `title`, with its box's name in front when `contents` is a guest of the
++// workspace it is tagged for: "Work · Inbox" (the owner's choice, 12-08). A
++// Favorite -- `favorite`, a Chromium-pinned tab -- is in every workspace and
++// never a guest (wish 9, choice 2).
+ std::u16string TitleWithGuestBox(content::WebContents* contents,
+                                  bool favorite,
+                                  std::u16string title);
+--- a/chrome/browser/ui/views/tabs/vertical/workspace_edit_bubble_view.cc
++++ b/chrome/browser/ui/views/tabs/vertical/workspace_edit_bubble_view.cc
+@@ -383,7 +383,8 @@ WorkspaceEditBubbleView::WorkspaceEditBu
+ 
+   // Wish 9: the box new tabs in this workspace open in -- None or one of
+   // Helium's boxes (the owner's choice: its list only). No row at all when
+-  // the Containers feature is off. Tabs already open keep their box.
++  // the Containers feature or Helium's switch is off (the workspace keeps its
++  // box, unused). Tabs already open keep their box.
+   std::vector<workspaces::BoxChoice> boxes =
+       workspaces::BoxChoices(browser_->GetProfile());
+   if (!boxes.empty()) {

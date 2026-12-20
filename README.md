@@ -101,13 +101,14 @@ workspace for when you turn them back on.
 
 ### Container tabs (new in 1.23.159.00)
 
-Helium's **Container tabs** keep a tab's cookies, sign-ins and site storage apart from other tabs. They
-are off until you turn on "Container tabs" in `chrome://flags` and restart. Then:
+Helium's **containers** keep a tab's cookies, sign-ins and site storage apart from other tabs. Turn them
+on in **Settings > Profiles > Containers** ("Enable containers"); the same page adds, edits and removes
+containers. (1.23.159.00 needed a switch in `chrome://flags`; that is no longer needed.) Then:
 
 - **A workspace can have its own container.** Right-click its button > **Edit workspace...** >
-  **Container**: None, or one of Helium's four (Personal, Work, Social, School). New tabs the workspace
-  opens for itself open in that container, so two workspaces can be signed in to the same site as
-  different people.
+  **Container**: None, or one of your containers (Helium starts you with Personal, Work, Social and
+  School). New tabs the workspace opens for itself open in that container, so two workspaces can be
+  signed in to the same site as different people.
 - **Pages follow their workspace.** A tab moved into a workspace with a container reopens in that
   container, its history kept. Changing a workspace's container asks first, then reloads its open pages
   in the new one; sleeping pages switch without loading.
@@ -115,6 +116,8 @@ are off until you turn on "Container tabs" in `chrome://flags` and restart. Then
   ("Work · Inbox", or "No container · Inbox"), and screen readers read it too.
 - Link preview and the little window open in the container of the workspace on screen; pinned pages and
   the Archive remember the container a page was in.
+- **With "Enable containers" off,** the Container choice is hidden and workspaces stop using their
+  containers, but each keeps the one you chose: turn it back on and they use it again.
 
 ### Look and settings
 
@@ -157,6 +160,24 @@ are off until you turn on "Container tabs" in `chrome://flags` and restart. Then
 | Shift+Alt+K | Clear Today |
 | Shift+Alt+O | in the little window: move its page into the main window |
 | Ctrl+Tab | the tab you used last |
+
+## This browser and official Helium
+
+This browser is official Helium with this project's patches on top, so it has everything official Helium
+has. A few features above build on Helium's own, and official Helium has those parts too:
+
+| | In official Helium as well | Added here |
+|---|---|---|
+| **Favorites** (Helium 0.22 and later) | one set shared by every window; closing one puts it to sleep; each remembers its pinned address | the Arc-style tiles, "Add to Favorites", dragging between the tiles and the list; closing a Favorite keeps you in your workspace |
+| **Containers** (Helium 0.23.4 and later) | the Containers page in Settings; a default container for new tabs, or a new temporary one each time; "Open link in a container", "New tab in a container", "Open a copy in a container"; tabs outlined in their container's colour | a container for each workspace; pages that follow their workspace; the container's name on a page from another container; link preview, the little window, pinned pages and the Archive in containers |
+| **Zen mode, split view, tab search** | as in official Helium | the floating sidebar can be resized; pinned split views; tab search lists only the workspace you are in |
+
+**No longer done by this project** (official Helium does it now):
+
+- **Favorites in each window** (1.21.157.01 and older) became Helium's one shared set in 1.22.158.00.
+- **The `chrome://flags` switch for containers** (1.23.159.00) became Helium's "Enable containers" in
+  Settings in 1.23.159.01; workspaces' containers follow it too.
+- **A page to add, rename and remove containers**: Helium has one now; 1.23.159.00 listed it as missing.
 
 ## Install
 
@@ -247,14 +268,15 @@ I read every report, but I fix what I can, when I can (see below).
 - ~~In a workspace with many pinned pages, switching to another workspace and back left the tab list far
   from where you were (in zen mode it looked as if the list jumped by itself).~~ **Fixed in 1.22.158.01:**
   each workspace now keeps its own place in the list.
+- ~~1.23.159.00 only: with a toolbar button pinned, the browser could close right after it started when
+  its window had last been narrower than about 650 pixels.~~ **Fixed in 1.23.159.01.**
 - Start the browser from its Start menu shortcut, or a taskbar pin made from it. Started as a bare
   `chrome.exe` while official Helium is open, it opens official Helium's window instead.
 - Helium's "back to opener" (Back on a tab opened from a link closes it) stays on; an anchored tab
   ignores it.
-- Without Container tabs, all workspaces share one profile: the same sign-ins, cookies and history. With
-  them on, a workspace can use one of Helium's four containers (above); Helium has no page yet to add,
-  rename or remove containers. History is still shared. For fully separate profiles, use a second
-  browser profile (each profile has its own workspaces).
+- Without containers, all workspaces share one profile: the same sign-ins, cookies and history. With
+  them on, each workspace can have its own container (above), but history is still shared. For fully
+  separate profiles, use a second browser profile (each profile has its own workspaces).
 - Container tabs: in a workspace with a container, a New Tab page reads "No container · New Tab" until
   you open a site in it (a New Tab page is a browser page, and those stay outside containers); the site
   then opens in the workspace's container. In a split view, the two halves' rows can cut the container's

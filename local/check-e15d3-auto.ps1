@@ -1,4 +1,4 @@
-param([string]$OutDir = "Default", [string]$Tag = "e15d3-auto")
+param([string]$OutDir = "Default", [string]$Tag = "e15d3-auto", [string]$BinDir = "")
 # E15d.3 without a person (LOCAL.md 49): a Today tab dragged INTO the pinned section is pinned where it is
 # dropped. The drags are REAL mouse input (SendInput) -- MSAA can press but not drag -- so every drag is
 # guarded: the input desktop must be the user's (not the lock screen), the fork's window must be the one
@@ -30,7 +30,8 @@ param([string]$OutDir = "Default", [string]$Tag = "e15d3-auto")
 $ws    = "<local-path>\Helium-workspace"
 $here  = Split-Path -Parent $MyInvocation.MyCommand.Path
 $prof  = "$ws\testprofile-$Tag"
-$exe   = "$ws\helium-windows\build\src\out\$OutDir\chrome.exe"
+# -BinDir: another build folder (a control run, e.g. the kept R12 tree, src-159-58\out\Default).
+$exe   = if ($BinDir) { "$BinDir\chrome.exe" } else { "$ws\helium-windows\build\src\out\$OutDir\chrome.exe" }
 $pages = "$ws\$Tag-pages"
 # Asked of Windows, not fixed: at R5 8765 was taken -- Logi Options+ (LogiPluginService.exe) registers
 # http://localhost:8765/ with http.sys, which answered every test page "Bad Request" (LOCAL.md 59).

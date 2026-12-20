@@ -9,7 +9,9 @@ param([ValidateSet("Default", "Dcheck")][string]$OutDir = "Dcheck", [string]$Tag
 # port). Each box has its own cookie jar, so each jar gets a note -- w9box=nobox / alpha / beta (max-age, so it lives
 # through a restart) -- and a tab's box is whatever note its page reads ("(empty)" = a jar nobody wrote: a new box).
 #
-# This build compiles NO container menu and NO containers settings page (brave/browser/ui/containers is vendored but
+# Since R13 (Helium 0.23.4) the feature is ON by default and Helium compiles its own container menus and a settings page
+# (both behind the pref helium.containers.enabled, off by default); -FlagOff passes --disable-features=Containers.
+# Before R13 this build compiled NO container menu and NO containers settings page (brave/browser/ui/containers was vendored but
 # nothing builds it: out\*\obj\brave\browser has only containers\). The one road into a box is Helium's own switch:
 # a second launch on the same profile, "--container=<name> <url>", forwarded to the running browser
 # (patches/brave/containers/command-line.patch). "Open new tabs in" has no screen either: it is the pref
@@ -106,9 +108,21 @@ param([ValidateSet("Default", "Dcheck")][string]$OutDir = "Dcheck", [string]$Tag
 #   W1  (run 7, patch 122) a tab renamed by its menu's "Rename tab..." has the typed title as its row's screen-reader
 #       name, not the page's own.
 #   -- the browser closed; the two boxes written back --
+#   -- run 5 (T, above) closed; Helium's switch helium.containers.enabled written false, the flag on --
+#   Option A (R13, the owner 12-19, patch 126): a workspace's box applies only while Helium's switch is on, as Helium's
+#   own "open new tabs in"; what a page IS in (marks, the Archive's and pins' own box) still follows the feature.
+#   Y1  (run 8, switch off) in Canary (box Alpha): Ctrl+T reads nobox (neither Alpha nor Helium's Beta); the Edit
+#       bubble has no Container drop-down; no "box:" line (nothing written, nothing forgotten); the chip has no
+#       Container line.
+#   Y2  (switch off) a no-box Work page moved by its menu to Canary: no swap, drawn in Canary, still nobox.
+#   Y3  (switch off) marks: a --container=Beta page in Canary is a guest ("Beta"), the moved no-box page is not.
+#   Y4  the switch turned on while running (chrome://settings, settingsPrivate): marks redrawn -- the no-box page
+#       now "No container", the Beta page "Beta"; the chip says Container: Alpha; Ctrl+T reads alpha with one
+#       "new tab opens in" line; the Edit bubble has the Container drop-down again (its value said only).
+#   Y5  with the browser closed, Canary's box in the file is still Alpha (kept through the switch off).
 #   Z   0 crash markers (case-sensitive) in every run log.
 # Rows F, H and I compare against a prediction; RoadGrade decides what a mismatch means.
-# Logs: <local-path>\Helium-workspace\<Tag>[-dcheck]-<off|1|2|3|4|6|7|5>-run.log, requests <Tag>[-dcheck]-requests.txt.
+# Logs: <local-path>\Helium-workspace\<Tag>[-dcheck]-<off|1|2|3|4|6|7|5|8>-run.log, requests <Tag>[-dcheck]-requests.txt.
 #   pwsh -NoProfile -File <local-path>\Helium-workspace\helium\local\check-w9.ps1 [-OutDir Default] [-IdleMinutes 0] [-SkipOff]
 . "$PSScriptRoot\e18-lib.ps1"
 $ws     = "<local-path>\Helium-workspace"
@@ -407,7 +421,8 @@ function Start-Browser([string]$run, [switch]$Restore, [switch]$FlagOff) {
     $script:log = "$ws\$Tag$suffix-$run-run.log"
     Remove-Item -LiteralPath $script:log, "$($script:prof)\DevToolsActivePort" -EA SilentlyContinue
     $argv = @("--user-data-dir=$($script:prof)", "--enable-logging", "--log-file=`"$($script:log)`"", "--v=0", "--remote-debugging-port=0", "--no-first-run", "--no-default-browser-check")
-    if (-not $FlagOff) { $argv += "--enable-features=Containers" }
+    # R13 (0.23.4): Helium turns Containers ON by default, so "off" must say so (leaving the flag out = on).
+    if ($FlagOff) { $argv += "--disable-features=Containers" } else { $argv += "--enable-features=Containers" }
     if ($Restore) { $argv += "--restore-last-session" }
     $script:bpid = (Start-Process $exe -PassThru -ArgumentList $argv).Id
     $script:main = [IntPtr]::Zero; $t0 = Get-Date
@@ -886,6 +901,52 @@ try {
     $lt = Count $boxLine
     Verdict "T  flag off, in Canary (box Alpha): Ctrl+T ($r) reads '$t1' (nobox); the Edit bubble ($($eb.said)) has no Container drop-down $noCb; 'box:' lines $lt (0)" ($t1 -eq "nobox" -and $noCb -and $lt -eq 0)
     Stop-Browser "5"
+
+    # Option A (patch 126): the flag on, Helium's own switch off; Canary's box stays Alpha in the file.
+    & python -I "$here\prefs.py" "$($script:prof)\Default\Preferences" "helium.containers.enabled=false"
+    if ($LASTEXITCODE -ne 0) { throw "prefs.py could not turn Helium's containers switch off" }
+    Say "==== run 8: the flag on, Helium's containers switch OFF, Canary's box still Alpha"
+    Start-Browser "8" -Restore
+    Start-Sleep (3 * $slow)
+    Go "%+3" $canary
+    $c = Count $boxLine
+    $r = TypedTab "key" "w9-y1key"; $y1 = Box "w9-y1key"; $d1 = ChipDesc "Canary"
+    $eb = EditBubble "Canary"
+    $noCb = $eb.win -ne [IntPtr]::Zero -and -not @($eb.nodes | Where-Object { $_.shown -and $_.name -eq 'Container' }).Count
+    NoPopups
+    Start-Sleep (1 * $slow)
+    $ly = (Count $boxLine) - $c
+    Verdict "Y1 switch off, in Canary (box Alpha): Ctrl+T ($r) reads '$y1' (nobox: neither Alpha nor Helium's Beta); the Edit bubble ($($eb.said)) has no Container drop-down $noCb; 'box:' lines $ly (0); Canary's chip says '$d1' (no Container line)" ($y1 -eq "nobox" -and $noCb -and $ly -eq 0 -and $d1 -notmatch 'Container:')
+    Go "%+2" $work
+    $r = TypedTab "key" "w9-y2"; $b0 = Box "w9-y2"
+    $s0 = @(SwapsSince 0).Count
+    $r += "; $(MenuMove 'w9-y2' 'Canary')"
+    Start-Sleep (2 * $slow)
+    Go "%+3" $canary
+    $in2 = RowsShown "w9-y2"; $y2 = Box "w9-y2"; $s2 = @(SwapsSince 0).Count - $s0
+    Verdict "Y2 switch off: a Work page ('$b0') moved by its menu to Canary ($r): 'swapped' lines $s2 (0), drawn in Canary $in2 (1), reads '$y2' (nobox)" ($b0 -eq "nobox" -and $s2 -eq 0 -and $in2 -eq 1 -and $y2 -eq "nobox")
+    Forward "Beta" "w9-y3"; $b3 = Box "w9-y3"
+    $g3 = Guest "w9-y3"; $g2 = Guest "w9-y2"
+    Verdict "Y3 switch off, marks in Canary: a --container=Beta page reads '$b3' (beta), its row names '$g3' (Beta: a guest); the moved no-box page's row names '$g2' (none: no guest)" ($b3 -eq "beta" -and $g3 -eq "Beta" -and $g2 -eq "")
+    # Turned on the way Helium's settings page does it, with the browser running: the watch on the switch redraws.
+    $set = OpenSettings $script:prof
+    $dev = if ($set.ready) { $set.page.webSocketDebuggerUrl } else { $null }
+    $on = if ($dev) { Evaluate $dev "chrome.settingsPrivate.setPref('helium.containers.enabled', true, '')" }
+    $now = if ($dev) { Evaluate $dev "chrome.settingsPrivate.getPref('helium.containers.enabled').then(p => p.value)" }
+    if ($set.page) { try { $null = Invoke-RestMethod -TimeoutSec 10 -Uri "$($set.base)/close/$($set.page.id)" } catch {} }
+    Start-Sleep (2 * $slow)
+    Go "%+3" $canary
+    $g2 = Guest "w9-y2"; $g3 = Guest "w9-y3"; $d4 = ChipDesc "Canary"
+    $anyNew = "\[workspaces\] box: new tab opens in"; $c = Count $anyNew
+    $r = TypedTab "key" "w9-y4key"; $y4 = Box "w9-y4key"; $l4 = (Count $anyNew) - $c
+    $eb = EditBubble "Canary"
+    $hasCb = @($eb.nodes | Where-Object { $_.shown -and $_.name -eq 'Container' }).Count -gt 0
+    $val = "$(@(Msaa $eb.win @('-List', '-Values') | ForEach-Object { if ($_ -match '^\s*Container\|0x[0-9A-F]+.*\|=(.+)$') { $Matches[1] } }) | Select-Object -First 1)"
+    NoPopups
+    Verdict "Y4 the switch turned on while running ($($set.note); setPref $on, getPref $now): the no-box page's row names '$g2' (No container), the Beta page's '$g3' (Beta); Canary's chip says '$d4' (Container: Alpha); Ctrl+T ($r) reads '$y4' (alpha), 'new tab opens in' lines $l4 (1); the Edit bubble ($($eb.said)) has the Container drop-down $hasCb, at '$val' (said only)" ($now -eq $true -and $g2 -eq "No container" -and $g3 -eq "Beta" -and $d4 -match 'Container: Alpha' -and $y4 -eq "alpha" -and $l4 -eq 1 -and $hasCb)
+    Stop-Browser "8"
+    $kept8 = "$(& python -I -c 'import json,sys; p,g=sys.argv[1:3]; d=json.load(open(p,encoding="utf-8")); print([i for i in d["helium"]["workspaces"]["list"]["items"] if i["guid"]==g][0].get("container","<none>"))' "$($script:prof)\Default\Preferences" $canary)"
+    Verdict "Y5 with the browser closed, Canary's box in the file is '$kept8' ($($alphaId): kept through the switch off)" ($kept8 -eq $alphaId)
 } catch {
     Say "ERROR: $_"; $script:failed++
     if ($script:bpid) { Stop-Browser "aborted" }

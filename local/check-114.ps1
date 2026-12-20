@@ -1,4 +1,4 @@
-param([ValidateSet("Default", "Dcheck")][string]$OutDir = "Default", [string]$Tag = "c114", [double]$IdleMinutes = 15)
+param([ValidateSet("Default", "Dcheck")][string]$OutDir = "Default", [string]$Tag = "c114", [double]$IdleMinutes = 15, [string]$BinDir = "")
 # Patch 114 (R9: Helium 0.22's Favorites re-fit, LOCAL.md 148), on a throwaway copy of the smoke profile (Home, Work,
 # Canary...; Sessions emptied) whose Local State asks for Helium's "Spacious" density (helium.browser.ui_density 1).
 # Real keys -- the workspace shortcuts, Ctrl+W -- so it starts only when <local-path>\Helium-workspace\e17-pc-free.ps1 says FREE
@@ -21,7 +21,7 @@ param([ValidateSet("Default", "Dcheck")][string]$OutDir = "Default", [string]$Ta
 . "$PSScriptRoot\e18-lib.ps1"
 $ws     = "<local-path>\Helium-workspace"
 $here   = $PSScriptRoot
-$bin    = "$ws\helium-windows\build\src\out\$OutDir"
+$bin    = if ($BinDir) { $BinDir } else { "$ws\helium-windows\build\src\out\$OutDir" }  # -BinDir: a control build (e.g. src-159-58\out\Dcheck)
 $exe    = "$bin\chrome.exe"
 $smoke  = "$ws\testprofile-e15b-smoke"
 $suffix = "$(if ($OutDir -eq 'Dcheck') { '-dcheck' })"

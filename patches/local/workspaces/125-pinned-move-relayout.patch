@@ -1,0 +1,19 @@
+--- a/chrome/browser/ui/views/toolbar/pinned_toolbar_actions_container.cc
++++ b/chrome/browser/ui/views/toolbar/pinned_toolbar_actions_container.cc
+@@ -891,8 +891,14 @@ PinnedActionToolbarButton* PinnedToolbar
+ void PinnedToolbarActionsContainer::MoveButtonTo(
+     PinnedActionToolbarButton* button,
+     views::View* parent) {
+-  if (button->parent() != parent) {
+-    AddButtonTo(button->parent()->RemoveChildViewT(button), parent);
++  views::View* const from = button->parent();
++  if (from != parent) {
++    AddButtonTo(from->RemoveChildViewT(button), parent);
++    // A removal reaches the layout while the button is still a child, and
++    // this box's layout lists every child, so a plan cached then still names
++    // the button; reused at the same size -- a narrow window's first layout --
++    // it would place a button another view now holds (a CHECK since 159).
++    from->InvalidateLayout();
+   }
+ }
+ 
